@@ -50,8 +50,17 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platforms;android-37" "platform-tools"
           echo "sdk.dir=$SDK_ROOT" > android/local.properties
+          "$SDKMANAGER" --install "platform-tools"
+          MATCH=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.0)?' | head -n 1 || true)
+          if [ -n "$MATCH" ]; then
+            echo "Installing $MATCH"
+            "$SDKMANAGER" --install "$MATCH"
+          else
+            echo "Available android-3x platforms:"
+            "$SDKMANAGER" --list 2>/dev/null | grep -E 'platforms;android-3' | head -n 20 || true
+            echo "Letting Gradle resolve SDK packages using accepted licenses."
+          fi
 
       - name: Install dependencies
         run: npm ci

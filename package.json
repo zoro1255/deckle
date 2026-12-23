@@ -1,0 +1,43 @@
+{
+  "name": "deckle",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Offline-first comic, manga, book, and document reader",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "npm run build && wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@fontsource/inter": "5.3.2",
+    "@fontsource/newsreader": "5.3.1",
+    "@zip.js/zip.js": "2.28.0",
+    "foliate-js": "1.0.1",
+    "idb": "8.0.4",
+    "libarchive-wasm": "1.2.0",
+    "lucide-react": "1.94.0",
+    "modern-tar": "0.8.7",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "jsdom": "31.3.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

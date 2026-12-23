@@ -1,0 +1,569 @@
+.reader-root {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: #12100e;
+  color: #ece6dc;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+  touch-action: pan-x pan-y;
+}
+
+.reader-root.reader-theme-light {
+  background: #f5f2ec;
+  color: #1c1916;
+}
+
+.reader-root.reader-theme-sepia {
+  background: #f0e4ce;
+  color: #33261a;
+}
+
+.reader-root.reader-theme-amoled {
+  background: #000000;
+  color: #f2eee8;
+}
+
+.reader-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Header bar — flat, crisp, toggled with H hotkey or center tap */
+.reader-topbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: calc(6px + var(--safe-top)) max(var(--s3), var(--safe-right)) 6px max(var(--s3), var(--safe-left));
+  background: var(--bg);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+
+.reader-topbar.hidden {
+  display: none;
+}
+
+.reader-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.reader-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-subtitle {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-controls-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-shrink: 0;
+}
+
+/* Segmented page bar (replaces slider completely!) */
+.seg-bar {
+  position: fixed;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.seg-bar.pos-bottom {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  flex-direction: row;
+  padding-bottom: calc(6px + var(--safe-bottom));
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+}
+
+.seg-bar.pos-top {
+  left: 0;
+  right: 0;
+  top: calc(var(--header-offset, 0px) + var(--safe-top));
+  flex-direction: row;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+}
+
+.seg-bar.pos-left {
+  top: calc(var(--header-offset, 0px) + var(--safe-top));
+  bottom: var(--safe-bottom);
+  left: 0;
+  width: 24px;
+  flex-direction: column;
+  border-top: none;
+  border-bottom: none;
+  border-left: none;
+}
+
+.seg-bar.pos-right {
+  top: calc(var(--header-offset, 0px) + var(--safe-top));
+  bottom: var(--safe-bottom);
+  right: 0;
+  width: 24px;
+  flex-direction: column;
+  border-top: none;
+  border-bottom: none;
+  border-right: none;
+}
+
+.seg-blocks {
+  flex: 1;
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.seg-bar.pos-left .seg-blocks,
+.seg-bar.pos-right .seg-blocks {
+  flex-direction: column;
+}
+
+.seg-block {
+  flex: 1;
+  min-width: 6px;
+  min-height: 8px;
+  border: none;
+  padding: 0;
+  border-radius: 1px;
+  background: var(--bg-hover);
+  cursor: pointer;
+}
+
+.seg-block.read {
+  background: color-mix(in srgb, var(--accent) 55%, var(--bg-hover));
+}
+
+.seg-block.current {
+  background: var(--accent);
+}
+
+.seg-block:hover {
+  outline: 1px solid var(--text);
+}
+
+.seg-readout {
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding: 0 6px;
+}
+
+.seg-bar.pos-left .seg-readout,
+.seg-bar.pos-right .seg-readout {
+  display: none;
+}
+
+.seg-tooltip {
+  position: fixed;
+  z-index: 96;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* Comic canvas / image stage */
+.comic-viewport {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  touch-action: none;
+}
+
+.comic-viewport.webtoon {
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: block;
+  touch-action: pan-y pinch-zoom;
+  -webkit-overflow-scrolling: touch;
+}
+
+.comic-page-group {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.comic-img {
+  display: block;
+  pointer-events: none;
+  max-width: none;
+  max-height: none;
+  image-rendering: auto;
+}
+
+.comic-img.crisp-sharp {
+  filter: contrast(1.03);
+}
+
+.comic-viewport.fit-screen .comic-img {
+  max-height: 100dvh;
+  max-width: 100vw;
+  object-fit: contain;
+}
+
+.comic-viewport.fit-screen.spread .comic-img {
+  max-width: 50vw;
+  max-height: 100dvh;
+}
+
+.comic-viewport.fit-width {
+  overflow-y: auto;
+  align-items: flex-start;
+}
+
+.comic-viewport.fit-width .comic-img {
+  width: 100vw;
+  height: auto;
+}
+
+.comic-viewport.fit-width.spread .comic-img {
+  width: 50vw;
+}
+
+.comic-viewport.fit-height {
+  overflow-x: auto;
+}
+
+.comic-viewport.fit-height .comic-img {
+  height: 100dvh;
+  width: auto;
+}
+
+.comic-viewport.original {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.webtoon-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.webtoon-slot {
+  width: 100%;
+  max-width: 920px;
+  min-height: 360px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.webtoon-slot img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Zoom minimap (shown when zoomed > 1.05) */
+.zoom-minimap {
+  position: fixed;
+  right: max(var(--s3), var(--safe-right));
+  bottom: calc(44px + var(--safe-bottom));
+  z-index: 91;
+  width: 104px;
+  height: 146px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.zoom-minimap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  opacity: 0.72;
+}
+
+.zoom-minimap-box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+
+/* Magnifier loupe */
+.magnifier-loupe {
+  position: fixed;
+  z-index: 97;
+  width: 196px;
+  height: 196px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--bg);
+  pointer-events: none;
+  background-repeat: no-repeat;
+}
+
+/* Side settings panel — opens/closes without leaving the page */
+.reader-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 92vw);
+  z-index: 100;
+  background: var(--bg-card);
+  color: var(--text);
+  border-left: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+
+.reader-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.reader-drawer-head h3 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.reader-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--s3) var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  user-select: text;
+}
+
+.toc-item {
+  width: 100%;
+  text-align: left;
+  padding: var(--s2);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 0.88rem;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.toc-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.shortcut-table td {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcut-table td:first-child {
+  color: var(--text-muted);
+}
+
+.shortcut-table td:last-child {
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* PDF stage */
+.pdf-stage {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: var(--s4);
+  gap: var(--s4);
+}
+
+.pdf-page-canvas {
+  display: block;
+  background: #fff;
+  border: 1px solid var(--border);
+  max-width: 100%;
+}
+
+/* EPUB & TXT */
+.epub-host {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.txt-stage {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  user-select: text;
+}
+
+.txt-article {
+  max-width: 72ch;
+  margin: 0 auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  padding-top: var(--s8);
+  padding-bottom: 64px;
+}
+
+.reader-state {
+  max-width: 440px;
+  padding: var(--s6);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.reader-state h2 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.2rem;
+}
+
+.reader-state p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+/* Hold-to-compare badge */
+.compare-badge {
+  position: fixed;
+  top: calc(56px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 96;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+/* Page thumbnail strip inside drawer when requested */
+.thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s2);
+}
+
+.thumb-btn {
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  overflow: hidden;
+  position: relative;
+  aspect-ratio: 2 / 3;
+}
+
+.thumb-btn.active {
+  border-color: var(--accent);
+}
+
+.thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.thumb-btn span {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  padding: 0 4px;
+  border-radius: 2px;
+}

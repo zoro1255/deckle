@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Deckle">
+  <rect width="128" height="128" rx="18" fill="#1c1916"/>
+  <rect x="28" y="22" width="72" height="84" rx="4" fill="#ece5d8"/>
+  <rect x="28" y="22" width="14" height="84" rx="2" fill="#b45a2b"/>
+  <rect x="52" y="38" width="36" height="4" fill="#3a332b"/>
+  <rect x="52" y="48" width="28" height="4" fill="#70665a"/>
+  <path d="M84 22h10v34l-5-5-5 5z" fill="#b45a2b"/>
+</svg>

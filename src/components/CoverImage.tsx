@@ -1,0 +1,92 @@
+import React, { useEffect, useState } from 'react';
+import { readFileBlob } from '../core/storage';
+import type { LibraryItem } from '../types/library';
+
+const urlCache = new Map<string, { url: string; refs: number }>();
+
+async function acquireCoverUrl(blobKey: string): Promise<string | null> {
+  const existing = urlCache.get(blobKey);
+  if (existing) {
+    existing.refs++;
+    return existing.url;
+  }
+  const blob = await readFileBlob(blobKey);
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
+  urlCache.set(blobKey, { url, refs: 1 });
+  return url;
+}
+
+function releaseCoverUrl(blobKey: string): void {
+  const existing = urlCache.get(blobKey);
+  if (!existing) return;
+  existing.refs--;
+  if (existing.refs <= 0) {
+    URL.revokeObjectURL(existing.url);
+    urlCache.delete(blobKey);
+  }
+}
+
+export const CoverImage: React.FC<{
+  item: LibraryItem;
+  className?: string;
+  alt?: string;
+}> = ({ item, className, alt }) => {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    const key = item.coverBlobKey;
+    if (!key) {
+      setSrc(null);
+      return;
+    }
+    let cancelled = false;
+    let acquiredKey: string | null = null;
+    void acquireCoverUrl(key).then((url) => {
+      if (cancelled) {
+        if (url) releaseCoverUrl(key);
+        return;
+      }
+      acquiredKey = key;
+      setSrc(url);
+    });
+    return () => {
+      cancelled = true;
+      if (acquiredKey) releaseCoverUrl(acquiredKey);
+    };
+  }, [item.coverBlobKey]);
+
+  if (!src) {
+    return (
+      <div
+        className={className}
+        style={{
+          width: '100%',
+          height: '100%',
+          background: `linear-gradient(145deg, ${item.spineColor}, #141210)`,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '0.65rem',
+          textAlign: 'center',
+          color: '#f5efe6',
+          fontSize: '0.76rem',
+          fontFamily: 'var(--font-serif)',
+        }}
+        aria-label={alt ?? item.title}
+      >
+        {item.title}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt ?? item.title}
+      className={className}
+      loading="lazy"
+      decoding="async"
+    />
+  );
+};

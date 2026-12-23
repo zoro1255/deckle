@@ -1,0 +1,121 @@
+name: Build Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish Deckle.apk to a GitHub Release'
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Release tag (used on manual dispatch)'
+        required: false
+        type: string
+        default: 'v0.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare Android SDK (API 37)
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37" "platform-tools"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Sync Capacitor Android assets
+        run: npx cap sync android
+
+      - name: Build debug-signed APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare and verify Deckle.apk
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Deckle.apk
+          ls -lh Deckle.apk
+          sha256sum Deckle.apk
+          BT_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -n "$BT_DIR" ] && [ -x "$BT_DIR/apksigner" ]; then
+            "$BT_DIR/apksigner" verify --print-certs Deckle.apk
+          fi
+          if [ -n "$BT_DIR" ] && [ -x "$BT_DIR/aapt2" ]; then
+            "$BT_DIR/aapt2" dump badging Deckle.apk | head -n 25
+          fi
+
+      - name: Upload Deckle.apk artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Deckle-apk
+          path: Deckle.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+        run: |
+          SHA256=$(sha256sum Deckle.apk | awk '{print $1}')
+          NOTES=$(cat <<EOF
+          Offline-first comic book, manga, ebook, and document reader for Android (wrapped with Capacitor 9.2.1).
+
+          ### Download
+          Download **Deckle.apk** below and tap it on your Android device (Android 8.0+). You may need to allow "Install unknown apps" for your browser or file manager.
+
+          ### Build details
+          - Package ID: \`io.github.zoro1255.deckle\`
+          - Version: \`${TAG}\`
+          - Signing: **debug-signed** (generated in GitHub Actions; future updates built without a persistent keystore will require uninstalling the previous APK first)
+          - SHA-256: \`${SHA256}\`
+
+          ### Honest notes
+          - This APK is built and signature-verified automatically in GitHub Actions, **not yet tested on a physical Android phone**.
+          - Local files (CBZ, CBR, CB7, CBT, PDF, EPUB, TXT) work fully offline inside the app.
+          - Google Drive OAuth popups may not work inside the Android WebView; local files, OPDS, and WebDAV are unaffected.
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Deckle.apk --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" Deckle.apk --title "Deckle ${TAG}" --notes "$NOTES" --latest
+          fi

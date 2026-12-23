@@ -10,6 +10,17 @@
 
 ---
 
+## Download Android APK
+
+Download the latest Android APK from GitHub Releases:
+
+- **Latest release:** https://github.com/zoro1255/deckle/releases/latest
+- **Direct download:** https://github.com/zoro1255/deckle/releases/latest/download/Deckle.apk
+
+*Built automatically via GitHub Actions (`.github/workflows/android-apk.yml`) with Capacitor 9.2.1 (`io.github.zoro1255.deckle`, Android 8.0+). Currently debug-signed, so future updates built without a persistent keystore may require uninstalling the old APK first. Local files (CBZ, CBR, CB7, CBT, PDF, EPUB, TXT) work offline inside the app; Google Drive OAuth popups may not work inside the Android WebView.*
+
+---
+
 ## Scripts & Local Setup
 
 Prerequisites: Node.js 24+, npm 11+.
@@ -98,6 +109,7 @@ Checked directly from `node_modules/*/package.json`:
 | `@fontsource/newsreader` | `5.3.1` | OFL-1.1 | Title & reading font (font 2 of 2) |
 | `vite` / `@vitejs/plugin-react` / `vite-plugin-pwa` | `8.4.5` / `6.3.1` / `2.0.0` | MIT | Bundler & offline PWA |
 | `typescript` | `7.1.2` | Apache-2.0 | Type checking |
+| `@capacitor/core` / `@capacitor/android` / `@capacitor/cli` | `9.2.1` | MIT | Android APK wrapper |
 | `vitest` / `jsdom` | `5.1.2` / `31.3.0` | MIT | Tests |
 
 *(`@fontsource/jetbrains-mono` was removed from `package.json` and `src/main.tsx` to enforce a strict two-font system; run `npm prune` locally if desired.)*

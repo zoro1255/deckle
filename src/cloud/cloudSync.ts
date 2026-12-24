@@ -1,9 +1,11 @@
 import type {
+  Collection,
   FormatType,
   LibraryItem,
   ReadingProgress,
   WatchedFolder,
 } from '../types/library';
+import { pickAutoShelfId } from '../core/shelfUtils';
 import { CloudError, type CloudFile } from '../types/cloud';
 import {
   classifyLibraryItem,
@@ -50,6 +52,7 @@ function guessFormatFromCloudFile(file: CloudFile): FormatType {
 export async function addCloudFileToLibrary(
   file: CloudFile,
   existingItems: LibraryItem[],
+  shelves?: Collection[],
 ): Promise<LibraryItem> {
   const progressKey = makeCloudProgressKey(file.providerId, file.id);
   const existing = existingItems.find((it) => it.progressKey === progressKey);
@@ -131,7 +134,14 @@ export async function addCloudFileToLibrary(
       mimeType: file.mimeType,
       isNativeWorkspaceDoc: file.isNativeWorkspaceDoc,
     },
-    collectionIds: [],
+    collectionIds: (() => {
+      if (!shelves || classification.section === 'needs_review') return [];
+      const sid = pickAutoShelfId(
+        { section: classification.section, isManga: classification.isManga },
+        shelves,
+      );
+      return sid ? [sid] : [];
+    })(),
     tags: ['cloud'],
     addedAt: now,
     lastAccessAt: now,

@@ -7,6 +7,7 @@ import type {
   LibraryDensity,
   LibraryItem,
   PageBarPosition,
+  QualityMode,
   ReadingDirection,
   ReadingStats,
   ShelfStyle,
@@ -29,6 +30,7 @@ import { checkUpscalerDeviceSupport } from '../core/pageUpscaler';
 
 interface SettingsViewProps {
   settings: AppSettings;
+  activeQuality?: 'high' | 'medium' | 'low';
   stats: ReadingStats;
   items: LibraryItem[];
   onUpdateSettings: (next: AppSettings) => void;
@@ -49,6 +51,7 @@ function formatBytes(bytes: number): string {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  activeQuality,
   stats,
   items,
   onUpdateSettings,
@@ -170,6 +173,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
 
+            <label className="check-row">
+              <div className="check-row-text">
+                <strong>Show room decorations</strong>
+                <span>Shows the loft floor, rug, window light, lamp, desk, globe, telescope, chess, solar system, clock, armchair, and posters.</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.showRoomDecorations}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, showRoomDecorations: e.target.checked })
+                }
+              />
+            </label>
+
+            <label className="check-row">
+              <div className="check-row-text">
+                <strong>Visual effects</strong>
+                <span>Liquid cover ripples, gentle parallax, and dot transitions. Turns off automatically on low power or reduced motion.</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.visualEffects}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, visualEffects: e.target.checked })
+                }
+              />
+            </label>
+
+            <label className="check-row">
+              <div className="check-row-text">
+                <strong>Phone tilt depth</strong>
+                <span>Shifts the top hero cover slightly as you tilt your phone. Asks permission on iPhone only when turned on.</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.enableTiltParallax}
+                onChange={async (e) => {
+                  if (!e.target.checked) {
+                    onUpdateSettings({ ...settings, enableTiltParallax: false });
+                    return;
+                  }
+                  const devOri = DeviceOrientationEvent as unknown as {
+                    requestPermission?: () => Promise<'granted' | 'denied'>;
+                  };
+                  if (typeof devOri?.requestPermission === 'function') {
+                    try {
+                      const res = await devOri.requestPermission();
+                      if (res !== 'granted') {
+                        onNotify('warn', 'Motion permission was declined.');
+                        return;
+                      }
+                    } catch {
+                      onNotify('warn', 'Could not enable phone tilt.');
+                      return;
+                    }
+                  }
+                  onUpdateSettings({ ...settings, enableTiltParallax: true });
+                }}
+              />
+            </label>
+
+            <div className="setting-row">
+              <div className="setting-row-meta">
+                <strong>3D quality</strong>
+                <span>
+                  Currently running: {(activeQuality ?? (settings.qualityMode === 'auto' ? 'high' : settings.qualityMode)).toUpperCase()}. Lowers shadows and extra props before switching to 2D.
+                </span>
+              </div>
+              <select
+                className="select"
+                style={{ width: 'auto', minWidth: 160 }}
+                value={settings.qualityMode}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, qualityMode: e.target.value as QualityMode })
+                }
+              >
+                <option value="auto">Automatic</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+
             <div className="setting-row">
               <div className="setting-row-meta"><strong>Shelf material</strong></div>
               <select
@@ -255,6 +341,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <option value="rtl">Right to left (manga style)</option>
               </select>
             </div>
+            <label className="check-row">
+              <div className="check-row-text">
+                <strong>Right side always goes forward</strong>
+                <span>Even in manga (right-to-left) style, clicking or tapping the right edge goes to the next page.</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.rightSideAlwaysForward}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, rightSideAlwaysForward: e.target.checked })
+                }
+              />
+            </label>
+
             <div className="setting-row">
               <div className="setting-row-meta"><strong>Page bar position</strong></div>
               <select

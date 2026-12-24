@@ -51,6 +51,8 @@ interface ReaderViewProps {
   onDeleteBookmark: (id: string) => void;
   onItemUpdated: (item: LibraryItem) => void;
   onRecordReadingDelta: (deltaMs: number, deltaPages: number) => void;
+  registerBackHandler?: (fn: (() => boolean) | null) => void;
+  onSubOverlayChange?: (open: boolean) => void;
   onClose: () => void;
 }
 
@@ -68,11 +70,86 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onDeleteBookmark,
   onItemUpdated,
   onRecordReadingDelta,
+  registerBackHandler,
+  onSubOverlayChange,
   onClose,
 }) => {
   const [item, setItem] = useState(initialItem);
   const [showHeader, setShowHeader] = useState(true);
   const [drawer, setDrawer] = useState<DrawerTab>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const barActiveRef = useRef(false);
+  const drawerRef = useRef<DrawerTab>(null);
+  drawerRef.current = drawer;
+
+  const scheduleAutoHide = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (drawerRef.current || barActiveRef.current) return;
+    hideTimerRef.current = window.setTimeout(() => {
+      if (!drawerRef.current && !barActiveRef.current) {
+        setShowHeader(false);
+      }
+      hideTimerRef.current = null;
+    }, 3000);
+  }, []);
+
+  const revealControls = useCallback(() => {
+    setShowHeader(true);
+    scheduleAutoHide();
+  }, [scheduleAutoHide]);
+
+  const setBarActive = useCallback(
+    (active: boolean) => {
+      barActiveRef.current = active;
+      if (active) {
+        if (hideTimerRef.current !== null) {
+          window.clearTimeout(hideTimerRef.current);
+          hideTimerRef.current = null;
+        }
+        setShowHeader(true);
+      } else {
+        scheduleAutoHide();
+      }
+    },
+    [scheduleAutoHide],
+  );
+
+  useEffect(() => {
+    if (drawer) {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      setShowHeader(true);
+    } else {
+      scheduleAutoHide();
+    }
+  }, [drawer, scheduleAutoHide]);
+
+  useEffect(() => {
+    scheduleAutoHide();
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const nearTop = e.clientY <= 72;
+      const pos = settings.pageBarPosition;
+      const nearBar =
+        (pos === 'bottom' && e.clientY >= vh - 72) ||
+        (pos === 'top' && e.clientY <= 92) ||
+        (pos === 'left' && e.clientX <= 56) ||
+        (pos === 'right' && e.clientX >= vw - 56);
+      if (nearTop || nearBar) revealControls();
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, [settings.pageBarPosition, scheduleAutoHide, revealControls]);
 
   const [loadState, setLoadState] = useState<
     'loading' | 'ready' | 'offline' | 'sign-in' | 'error'
@@ -415,7 +492,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const toggleHeader = useCallback(() => setShowHeader((s) => !s), []);
+  const toggleHeader = useCallback(() => {
+    setShowHeader((s) => {
+      const next = !s;
+      if (next) scheduleAutoHide();
+      else if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      return next;
+    });
+  }, [scheduleAutoHide]);
 
   const itemBookmarks = useMemo(
     () => bookmarks.filter((b) => b.progressKey === item.progressKey),
@@ -473,10 +560,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     flushProgress();
     onClose();
-  };
+  }, [flushProgress, onClose]);
+
+  useEffect(() => {
+    if (!registerBackHandler) return;
+    registerBackHandler(() => {
+      if (drawer) {
+        setDrawer(null);
+        return true;
+      }
+      handleClose();
+      return true;
+    });
+    return () => registerBackHandler(null);
+  }, [registerBackHandler, drawer, handleClose]);
+
+  useEffect(() => {
+    onSubOverlayChange?.(Boolean(drawer));
+    return () => onSubOverlayChange?.(false);
+  }, [drawer, onSubOverlayChange]);
 
   // Hotkeys: H (header), B (bookmark), D (direction), O (hold original), Esc (close)
   useEffect(() => {
@@ -491,13 +596,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       } else if (k === 'h') {
         toggleHeader();
       } else if (k === 'b') {
+        revealControls();
         toggleBookmark();
       } else if (k === 'd' && isComicLike) {
+        revealControls();
         const nextDir: ReadingDirection = direction === 'ltr' ? 'rtl' : 'ltr';
         setDirection(nextDir);
         flushProgress({ direction: nextDir }, true);
       } else if (k === 'o' && settings.clearerPagesEnabled) {
         setShowOriginalHold(true);
+      } else {
+        revealControls();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -524,10 +633,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const upscalerSupport = useMemo(() => checkUpscalerDeviceSupport(), []);
 
+  const supportsZoomUi = isComicLike || item.format === 'pdf';
+  const bottomBarOffset = settings.pageBarPosition === 'bottom' ? '44px' : '12px';
+
   return (
     <div
       className={`reader-root reader-theme-${effectiveTheme}`}
-      style={{ '--header-offset': showHeader ? '49px' : '0px' } as React.CSSProperties}
+      data-controls-visible={showHeader ? 'true' : 'false'}
+      style={
+        {
+          '--header-offset': '52px',
+          '--seg-bottom-offset': bottomBarOffset,
+        } as React.CSSProperties
+      }
       role="dialog"
       aria-label={`Reading ${item.title}`}
     >
@@ -553,8 +671,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       )}
 
-      {/* Minimal header — toggled with H or center tap. NO footer here. */}
-      <header className={`reader-topbar ${showHeader ? '' : 'hidden'}`}>
+      {/* Floating header — fades out after 3s idle, never resizes page. NO footer here. */}
+      <header
+        className={`reader-topbar ${showHeader ? '' : 'hidden'}`}
+        aria-hidden={!showHeader || undefined}
+        onPointerEnter={() => setBarActive(true)}
+        onPointerLeave={() => setBarActive(false)}
+        onFocus={() => setBarActive(true)}
+        onBlur={() => setBarActive(false)}
+      >
         <div className="reader-controls-row">
           <button type="button" className="icon-btn" onClick={handleClose} aria-label="Back to shelf">
             <ArrowLeft size={19} />
@@ -680,8 +805,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {loadState === 'ready' && isComicLike && comicProvider && (
           <ComicReader
             provider={comicProvider}
-            initialPage={jumpPage}
-            initialZoom={zoom}
+            initialPage={initialProgress?.pageIndex ?? 0}
+            initialZoom={initialProgress?.zoom ?? 1}
+            jumpTarget={{ pageIndex: jumpPage, nonce: jumpNonce }}
             viewMode={viewMode}
             fitMode={fitMode}
             direction={direction}
@@ -691,7 +817,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             showOriginalHold={showOriginalHold}
             zoomControl={zoom}
             zoomNonce={zoomNonce}
-            onZoomChanged={setZoom}
+            onZoomChanged={(z) => {
+              setZoom(z);
+              flushProgress({ zoom: z });
+            }}
             filterCss={filterCss}
             onToggleUi={toggleHeader}
             onUpscalerAutoDisabled={handleUpscalerAutoDisabled}
@@ -712,24 +841,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {loadState === 'ready' && item.format === 'pdf' && pdfSource && (
           <PdfReader
             source={pdfSource}
-            initialPage={pageIndex}
+            initialPage={initialProgress?.pageIndex ?? 0}
+            initialZoom={initialProgress?.zoom ?? 1}
+            zoomControl={zoom}
+            zoomNonce={zoomNonce}
+            direction={direction}
+            rightSideAlwaysForward={settings.rightSideAlwaysForward}
             fitMode={fitMode}
             settings={settings}
             filterCss={filterCss}
+            onZoomChanged={(z) => {
+              setZoom(z);
+              flushProgress({ zoom: z });
+            }}
             onToggleUi={toggleHeader}
             jumpTarget={{ pageIndex: jumpPage, nonce: jumpNonce }}
             onOutlineReady={setPdfOutline}
             onRegisterSearch={(fn) => {
               searchFnRef.current = fn;
             }}
-            onPageChange={(idx, total) => {
+            onPageChange={(idx, total, z) => {
               if (idx !== lastPageRef.current) {
                 pagesTurnedRef.current += Math.abs(idx - lastPageRef.current);
                 lastPageRef.current = idx;
               }
               setPageIndex(idx);
               setTotalPages(total);
-              flushProgress({ pageIndex: idx, totalPages: total });
+              setZoom(z);
+              flushProgress({ pageIndex: idx, totalPages: total, zoom: z });
             }}
           />
         )}
@@ -790,12 +929,80 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         )}
       </main>
 
+      {/* On-screen zoom bar (hides alongside header controls) */}
+      {loadState === 'ready' && supportsZoomUi && (
+        <div
+          className={`reader-zoom-pill ${showHeader ? '' : 'hidden'}`}
+          role="group"
+          aria-label="Zoom controls"
+          aria-hidden={!showHeader || undefined}
+          onPointerEnter={() => setBarActive(true)}
+          onPointerLeave={() => setBarActive(false)}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="reader-zoom-btn"
+            aria-label="Zoom out"
+            onClick={() => {
+              const next = Math.max(1, Number((zoom - 0.3).toFixed(2)));
+              setZoom(next);
+              setZoomNonce((n) => n + 1);
+            }}
+          >
+            −
+          </button>
+          <input
+            type="range"
+            min={1}
+            max={4}
+            step={0.1}
+            value={zoom}
+            aria-label="On-screen zoom slider"
+            onChange={(e) => {
+              setZoom(Number(e.target.value));
+              setZoomNonce((n) => n + 1);
+            }}
+          />
+          <button
+            type="button"
+            className="reader-zoom-btn"
+            aria-label="Zoom in"
+            onClick={() => {
+              const next = Math.min(4, Number((zoom + 0.3).toFixed(2)));
+              setZoom(next);
+              setZoomNonce((n) => n + 1);
+            }}
+          >
+            +
+          </button>
+          <span className="tabular" style={{ fontSize: '0.78rem', minWidth: 38, textAlign: 'right' }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          {zoom > 1.02 && (
+            <button
+              type="button"
+              className="reader-zoom-btn"
+              onClick={() => {
+                setZoom(1);
+                setZoomNonce((n) => n + 1);
+              }}
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Segmented page bar (NO progress slider anywhere!) */}
       {loadState === 'ready' && (
         <SegmentedPageBar
           currentPage={pageIndex}
           totalPages={totalPages}
           position={settings.pageBarPosition}
+          hidden={!showHeader}
+          onHoverChange={setBarActive}
+          onInteract={revealControls}
           onJump={handleJumpPage}
         />
       )}
@@ -886,6 +1093,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </select>
                     </div>
 
+                    <label className="check-row">
+                      <div className="check-row-text">
+                        <strong>Right side always goes forward</strong>
+                        <span>Even in manga style, clicking or tapping the right side turns to the next page.</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.rightSideAlwaysForward}
+                        onChange={(e) =>
+                          onUpdateSettings({ ...settings, rightSideAlwaysForward: e.target.checked })
+                        }
+                      />
+                    </label>
+
                     <div className="field">
                       <label>Page fit</label>
                       <select
@@ -902,36 +1123,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         <option value="fit-height">Fit height</option>
                         <option value="original">Original size</option>
                       </select>
-                    </div>
-
-                    <div className="field">
-                      <label className="tabular">Zoom ({Math.round(zoom * 100)}%)</label>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <input
-                          type="range"
-                          min={1}
-                          max={4}
-                          step={0.1}
-                          style={{ flex: 1 }}
-                          value={zoom}
-                          onChange={(e) => {
-                            setZoom(Number(e.target.value));
-                            setZoomNonce((n) => n + 1);
-                          }}
-                          aria-label="Zoom level"
-                        />
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ minHeight: 30, padding: '0 8px' }}
-                          onClick={() => {
-                            setZoom(1);
-                            setZoomNonce((n) => n + 1);
-                          }}
-                        >
-                          Reset
-                        </button>
-                      </div>
                     </div>
 
                     <hr className="divider" />
@@ -990,6 +1181,59 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     )}
 
                     <hr className="divider" />
+                  </>
+                )}
+
+                {supportsZoomUi && (
+                  <>
+                    {!isComicLike && (
+                      <div className="field">
+                        <label>Page fit</label>
+                        <select
+                          className="select"
+                          value={fitMode}
+                          onChange={(e) => {
+                            const fm = e.target.value as ComicFitMode;
+                            setFitMode(fm);
+                            flushProgress({ fitMode: fm }, true);
+                          }}
+                        >
+                          <option value="fit-screen">Fit screen</option>
+                          <option value="fit-width">Fit width</option>
+                          <option value="fit-height">Fit height</option>
+                          <option value="original">Original size</option>
+                        </select>
+                      </div>
+                    )}
+                    <div className="field">
+                      <label className="tabular">Zoom ({Math.round(zoom * 100)}%)</label>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          type="range"
+                          min={1}
+                          max={4}
+                          step={0.1}
+                          style={{ flex: 1 }}
+                          value={zoom}
+                          onChange={(e) => {
+                            setZoom(Number(e.target.value));
+                            setZoomNonce((n) => n + 1);
+                          }}
+                          aria-label="Zoom level"
+                        />
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ minHeight: 30, padding: '0 8px' }}
+                          onClick={() => {
+                            setZoom(1);
+                            setZoomNonce((n) => n + 1);
+                          }}
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
                   </>
                 )}
 

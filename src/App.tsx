@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 import { Upload, X } from 'lucide-react';
 import { APP_CONFIG } from './config/appConfig';
 import {
@@ -10,7 +12,6 @@ import {
   type ComicFitMode,
   type ComicViewMode,
   type LibraryItem,
-  type LibrarySection,
   type ReadingDirection,
   type ReadingProgress,
   type ReadingStats,
@@ -20,6 +21,7 @@ import {
 import {
   computeUpdatedStats,
   deleteBookmark,
+  deleteCollection,
   deleteItemRecord,
   getAllBookmarks,
   getAllCollections,
@@ -38,6 +40,12 @@ import {
   saveSettings,
   saveStats,
 } from './core/storage';
+import {
+  ensureStarterShelvesAndAssign,
+  sectionForShelf,
+  sortLibraryItems,
+  sortShelves,
+} from './core/shelfUtils';
 import { installDemoLibrary } from './core/demoLibrary';
 import { importFilesBatch, importLooseImageSet, importSingleFile } from './core/importer';
 import { detectPlatformCapabilities, isImageLikeBatch } from './core/platform';
@@ -55,6 +63,14 @@ import { BookDetailsModal } from './components/BookDetailsModal';
 import { SettingsView } from './components/SettingsView';
 import { ReaderView } from './components/ReaderView';
 import { ToastHost, type ToastItem } from './components/ToastHost';
+import { EffectsLayer, type EffectsLayerHandle } from './components/EffectsLayer';
+import {
+  detectInitialQualityTier,
+  resolveQualityTier,
+  shouldEnableVisualEffects,
+  type EffectiveQuality,
+} from './core/qualityTier';
+import type { PosterSlotId } from './core/studyPosters';
 
 interface ImportJobState {
   done: number;
@@ -74,10 +90,17 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [stats, setStats] = useState<ReadingStats>(DEFAULT_STATS);
 
+  // Session-only 3D fallback so one slow moment never permanently disables 3D (B2)
+  const [session3DFallbackReason, setSession3DFallbackReason] = useState<string | null>(null);
+  const [autoQuality, setAutoQuality] = useState<EffectiveQuality>(() => detectInitialQualityTier());
+  const effectsRef = useRef<EffectsLayerHandle | null>(null);
+
   const [importOpen, setImportOpen] = useState<false | 'local' | 'cloud' | 'remote'>(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailsItem, setDetailsItem] = useState<LibraryItem | null>(null);
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
+  const [readerSubOpen, setReaderSubOpen] = useState(false);
+  const [shelfSubOpen, setShelfSubOpen] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
   const [globalDrag, setGlobalDrag] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -86,6 +109,13 @@ export function App() {
   const dragDepthRef = useRef(0);
   const itemsRef = useRef<LibraryItem[]>([]);
   itemsRef.current = items;
+  const collectionsRef = useRef<Collection[]>([]);
+  collectionsRef.current = collections;
+
+  const readerBackRef = useRef<(() => boolean) | null>(null);
+  const shelfBackRef = useRef<(() => boolean) | null>(null);
+  const pushedDepthRef = useRef(0);
+  const skipPopRef = useRef(0);
 
   const notify = useCallback((kind: ToastItem['kind'], message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -106,14 +136,104 @@ export function App() {
       loadSettings(),
       loadStats(),
     ]);
-    setItems(it);
+
+    const shelfBoot = ensureStarterShelvesAndAssign(co, it, se.shelvesInitialized);
+    for (const s of shelfBoot.changedShelves) void putCollection(s);
+    for (const changedIt of shelfBoot.changedItems) void putItem(changedIt);
+
+    let nextSettings = se;
+    if (shelfBoot.didInitialize && !se.shelvesInitialized) {
+      nextSettings = { ...se, shelvesInitialized: true };
+      void saveSettings(nextSettings);
+    }
+
+    const updatedItemMap = new Map(shelfBoot.changedItems.map((x) => [x.id, x]));
+    const finalItems = it.map((orig) => updatedItemMap.get(orig.id) ?? orig);
+
+    setItems(finalItems);
     setProgressList(pr);
     setBookmarks(bm);
-    setCollections(co);
+    setCollections(shelfBoot.shelves);
     setSeriesOverrides(so);
     setWatchedFolders(wf);
-    setSettings(se);
+    setSettings(nextSettings);
     setStats(st);
+  }, []);
+
+  // Close topmost modal / panel / book cleanly for Browser & Android Back (B3)
+  const closeTopOverlay = useCallback((): boolean => {
+    if (activeItem) {
+      if (readerBackRef.current) {
+        return readerBackRef.current();
+      }
+      setActiveItem(null);
+      return true;
+    }
+    if (importOpen) {
+      setImportOpen(false);
+      return true;
+    }
+    if (settingsOpen) {
+      setSettingsOpen(false);
+      return true;
+    }
+    if (detailsItem) {
+      setDetailsItem(null);
+      return true;
+    }
+    if (shelfSubOpen && shelfBackRef.current) {
+      return shelfBackRef.current();
+    }
+    return false;
+  }, [activeItem, importOpen, settingsOpen, detailsItem, shelfSubOpen]);
+
+  const closeTopRef = useRef(closeTopOverlay);
+  closeTopRef.current = closeTopOverlay;
+
+  const desiredOverlayDepth =
+    (activeItem ? 1 : 0) +
+    (activeItem && readerSubOpen ? 1 : 0) +
+    (importOpen || settingsOpen || detailsItem ? 1 : 0) +
+    (!activeItem && shelfSubOpen ? 1 : 0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.history === 'undefined') return;
+    while (pushedDepthRef.current < desiredOverlayDepth) {
+      pushedDepthRef.current++;
+      window.history.pushState({ deckleDepth: pushedDepthRef.current }, '');
+    }
+    while (pushedDepthRef.current > desiredOverlayDepth) {
+      pushedDepthRef.current--;
+      skipPopRef.current++;
+      window.history.back();
+    }
+  }, [desiredOverlayDepth]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (skipPopRef.current > 0) {
+        skipPopRef.current--;
+        return;
+      }
+      pushedDepthRef.current = Math.max(0, pushedDepthRef.current - 1);
+      closeTopRef.current();
+    };
+    window.addEventListener('popstate', onPopState);
+
+    let capHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.addListener('backButton', () => {
+        if (closeTopRef.current()) return;
+        void CapApp.exitApp();
+      }).then((h) => {
+        capHandle = h;
+      });
+    }
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (capHandle) void capHandle.remove();
+    };
   }, []);
 
   // Non-blocking background import queue with instant placeholder shelf appearance & cancel button
@@ -136,7 +256,12 @@ export function App() {
             opts.asImageFolderName || entries[0].file.name.replace(/\.[^.]+$/, ''),
           );
           if (res.item) {
-            setItems((prev) => [...prev, res.item!]);
+            const firstComicsShelf = collectionsRef.current.find((c) => c.systemKind === 'comics');
+            const finalItem = firstComicsShelf
+              ? { ...res.item, collectionIds: [firstComicsShelf.id] }
+              : res.item;
+            if (firstComicsShelf) void putItem(finalItem);
+            setItems((prev) => [...prev, finalItem]);
             notify('ok', res.message);
           } else {
             notify('error', res.message);
@@ -148,6 +273,7 @@ export function App() {
         const results = await importFilesBatch(entries, {
           existingItems: itemsRef.current,
           seriesOverrides,
+          shelves: collectionsRef.current,
           linkOnly: opts.linkOnly,
           signal: controller.signal,
           onBatchProgress: (done, total, currentName) => {
@@ -158,6 +284,15 @@ export function App() {
           },
           onItemUpdated: (finalItem) => {
             setItems((prev) => prev.map((it) => (it.id === finalItem.id ? finalItem : it)));
+            if (finalItem.hasCover && finalItem.coverBlobKey && !activeItem) {
+              effectsRef.current?.triggerDither({
+                kind: 'form',
+                coverBlobKey: finalItem.coverBlobKey,
+                fallbackColor: finalItem.spineColor,
+                durationMs: 420,
+                rect: new DOMRect(window.innerWidth - 220, window.innerHeight - 240, 140, 200),
+              });
+            }
           },
           onItemRemoved: (itemId) => {
             setItems((prev) => prev.filter((it) => it.id !== itemId));
@@ -217,12 +352,14 @@ export function App() {
           if (!params.files?.length) return;
           const existing = await getAllItems();
           const overrides = await getAllSeriesOverrides();
+          const shelves = await getAllCollections();
           const added: LibraryItem[] = [];
           for (const handle of params.files) {
             const file = await handle.getFile();
             const res = await importSingleFile(file, {
               existingItems: [...existing, ...added],
               seriesOverrides: overrides,
+              shelves,
               fsHandle: handle,
             });
             if (res.item) added.push(res.item);
@@ -308,10 +445,25 @@ export function App() {
     void saveSettings(next);
   }, []);
 
+  const handleFallbackTo2D = useCallback((reason: string) => {
+    setSession3DFallbackReason(reason);
+  }, []);
+
+  const handleRetry3D = useCallback(() => {
+    setSession3DFallbackReason(null);
+    if (!settings.use3DShelf) {
+      handleUpdateSettings({ ...settings, use3DShelf: true, autoFallbackReason: undefined });
+    }
+  }, [settings, handleUpdateSettings]);
+
+  const handleDismissFallback = useCallback(() => {
+    setSession3DFallbackReason(null);
+  }, []);
+
   const handleLoadDemo = async () => {
     setDemoLoading(true);
     try {
-      const created = await installDemoLibrary();
+      const created = await installDemoLibrary(collectionsRef.current);
       setItems((prev) => {
         const ids = new Set(prev.map((x) => x.id));
         return [...prev, ...created.filter((c) => !ids.has(c.id))];
@@ -326,7 +478,7 @@ export function App() {
 
   const handleReorder = useCallback((dragId: string, targetId: string) => {
     setItems((prev) => {
-      const ordered = [...prev].sort((a, b) => (a.sortOrder ?? a.addedAt) - (b.sortOrder ?? b.addedAt));
+      const ordered = sortLibraryItems(prev);
       const fromIdx = ordered.findIndex((x) => x.id === dragId);
       const toIdx = ordered.findIndex((x) => x.id === targetId);
       if (fromIdx < 0 || toIdx < 0) return prev;
@@ -337,6 +489,112 @@ export function App() {
       return reindexed;
     });
   }, []);
+
+  const handleResetSortOrder = useCallback(() => {
+    setItems((prev) => {
+      const next = prev.map((it) => {
+        if (it.sortOrder === undefined) return it;
+        const cleaned = { ...it, sortOrder: undefined };
+        void putItem(cleaned);
+        return cleaned;
+      });
+      return next;
+    });
+    notify('info', 'Books are sorted by series and volume again.');
+  }, [notify]);
+
+  const handleMoveToShelf = useCallback(
+    (item: LibraryItem, shelfId: string) => {
+      const target = collectionsRef.current.find((c) => c.id === shelfId);
+      const nextSection = sectionForShelf(target, item.section);
+      const nextIsManga = target?.systemKind === 'manga' ? true : target?.systemKind === 'comics' ? false : item.isManga;
+      const updated: LibraryItem = {
+        ...item,
+        collectionIds: [shelfId],
+        section: nextSection,
+        sectionManualOverride: true,
+        isManga: nextIsManga,
+      };
+      void putItem(updated);
+      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      notify('ok', `Moved "${item.title}" to ${target?.name || 'shelf'}.`);
+    },
+    [notify],
+  );
+
+  const handleCreateCollection = useCallback(
+    (name: string) => {
+      setCollections((prev) => {
+        const ordered = sortShelves(prev);
+        const maxOrder = ordered.reduce((mx, s) => Math.max(mx, s.order ?? 0), -1);
+        const col: Collection = {
+          id: `shelf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          color: settings.accentColor,
+          createdAt: Date.now(),
+          order: maxOrder + 1,
+        };
+        void putCollection(col);
+        return sortShelves([...ordered, col]);
+      });
+      notify('ok', `Added shelf "${name}".`);
+    },
+    [settings.accentColor, notify],
+  );
+
+  const handleRenameCollection = useCallback(
+    (shelfId: string, name: string) => {
+      setCollections((prev) =>
+        prev.map((c) => {
+          if (c.id !== shelfId) return c;
+          const upd = { ...c, name };
+          void putCollection(upd);
+          return upd;
+        }),
+      );
+      notify('ok', `Renamed shelf to "${name}".`);
+    },
+    [notify],
+  );
+
+  const handleReorderCollection = useCallback((shelfId: string, dir: -1 | 1) => {
+    setCollections((prev) => {
+      const ordered = sortShelves(prev).map((c, idx) => ({ ...c, order: idx }));
+      const i = ordered.findIndex((c) => c.id === shelfId);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= ordered.length) return prev;
+      [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
+      const reindexed = ordered.map((c, idx) => ({ ...c, order: idx }));
+      for (const c of reindexed) void putCollection(c);
+      return reindexed;
+    });
+  }, []);
+
+  const handleDeleteCollection = useCallback(
+    (shelfId: string, moveTargetId?: string) => {
+      const remaining = sortShelves(collectionsRef.current.filter((c) => c.id !== shelfId));
+      const fallbackId =
+        moveTargetId && moveTargetId !== shelfId && remaining.some((c) => c.id === moveTargetId)
+          ? moveTargetId
+          : remaining[0]?.id;
+
+      // Never delete books when removing a shelf label: move affected books cleanly
+      setItems((prev) =>
+        prev.map((it) => {
+          if (!it.collectionIds.includes(shelfId)) return it;
+          const stripped = it.collectionIds.filter((id) => id !== shelfId);
+          const nextIds = stripped.length > 0 ? stripped : fallbackId ? [fallbackId] : [];
+          const upd = { ...it, collectionIds: nextIds };
+          void putItem(upd);
+          return upd;
+        }),
+      );
+      setCollections(remaining);
+      void deleteCollection(shelfId);
+      notify('info', 'Removed shelf label. All books were kept safe.');
+    },
+    [notify],
+  );
 
   const handleSaveProgress = useCallback(
     (
@@ -395,7 +653,7 @@ export function App() {
         const res = await checkWatchedFolder(wf);
         nextFolders.push(res.folder);
         for (const f of res.newFiles) {
-          const item = await addCloudFileToLibrary(f, rolling);
+          const item = await addCloudFileToLibrary(f, rolling, collectionsRef.current);
           added.push(item);
           rolling.push(item);
           totalNew++;
@@ -432,6 +690,38 @@ export function App() {
     notify('info', `Removed downloaded copy of "${item.title}". Your reading spot is safe.`);
   };
 
+  const effectiveQuality = resolveQualityTier(settings.qualityMode, autoQuality);
+  const effectsEnabled = shouldEnableVisualEffects(settings, effectiveQuality);
+
+  const openWithDither = useCallback(
+    (item: LibraryItem) => {
+      const updated = { ...item, lastOpenedAt: Date.now(), lastAccessAt: Date.now() };
+      void putItem(updated);
+      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      setActiveItem(updated);
+      if (effectsEnabled) {
+        effectsRef.current?.triggerDither({
+          kind: 'explode',
+          coverBlobKey: item.coverBlobKey,
+          fallbackColor: item.spineColor,
+          durationMs: 620,
+        });
+      }
+    },
+    [effectsEnabled],
+  );
+
+  const handleCustomPosterChanged = useCallback(
+    (slotId: PosterSlotId, blobKey: string | null) => {
+      const nextMap = { ...(settings.customPosters || {}) };
+      if (blobKey) nextMap[slotId] = blobKey;
+      else delete nextMap[slotId];
+      handleUpdateSettings({ ...settings, customPosters: nextMap });
+      notify('ok', blobKey ? 'Frame picture updated.' : 'Restored default artwork.');
+    },
+    [settings, handleUpdateSettings, notify],
+  );
+
   if (!ready) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100dvh', color: 'var(--text-muted)' }}>
@@ -448,32 +738,32 @@ export function App() {
         collections={collections}
         watchedFolders={watchedFolders}
         settings={settings}
+        effectsEnabled={effectsEnabled}
+        session3DFallbackReason={session3DFallbackReason}
         demoLoading={demoLoading}
         onUpdateSettings={handleUpdateSettings}
+        onQualityDetected={setAutoQuality}
+        onCustomPosterChanged={handleCustomPosterChanged}
         onOpenImport={(tab = 'local') => setImportOpen(tab)}
         onLoadDemo={() => void handleLoadDemo()}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenItem={(item) => {
-          const updated = { ...item, lastOpenedAt: Date.now(), lastAccessAt: Date.now() };
-          void putItem(updated);
-          setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-          setActiveItem(updated);
-        }}
+        onOpenItem={openWithDither}
         onDetailsItem={setDetailsItem}
-        onMoveSection={(item, section: LibrarySection) => {
-          const updated = { ...item, section, sectionManualOverride: true };
-          void putItem(updated);
-          setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-          notify('ok', `Moved "${item.title}".`);
-        }}
+        onMoveToShelf={handleMoveToShelf}
         onReorder={handleReorder}
-        onCreateCollection={(name) => {
-          const col: Collection = { id: `col-${Date.now()}`, name, color: settings.accentColor, createdAt: Date.now() };
-          void putCollection(col);
-          setCollections((prev) => [...prev, col]);
-          notify('ok', `Created list "${name}".`);
-        }}
+        onResetSortOrder={handleResetSortOrder}
+        onCreateCollection={handleCreateCollection}
+        onRenameCollection={handleRenameCollection}
+        onReorderCollection={handleReorderCollection}
+        onDeleteCollection={handleDeleteCollection}
         onCheckWatchedFolders={() => void handleCheckWatchedFolders()}
+        onFallbackTo2D={handleFallbackTo2D}
+        onRetry3D={handleRetry3D}
+        onDismissFallback={handleDismissFallback}
+        registerShelfBackHandler={(fn) => {
+          shelfBackRef.current = fn;
+        }}
+        onShelfOverlayChange={setShelfSubOpen}
       />
 
       {importOpen && (
@@ -532,7 +822,7 @@ export function App() {
           }}
           onRead={(it) => {
             setDetailsItem(null);
-            setActiveItem(it);
+            openWithDither(it);
           }}
           onClose={() => setDetailsItem(null)}
         />
@@ -541,6 +831,7 @@ export function App() {
       {settingsOpen && (
         <SettingsView
           settings={settings}
+          activeQuality={effectiveQuality}
           stats={stats}
           items={items}
           onUpdateSettings={handleUpdateSettings}
@@ -579,6 +870,10 @@ export function App() {
             setActiveItem(updated);
           }}
           onRecordReadingDelta={handleRecordDelta}
+          registerBackHandler={(fn) => {
+            readerBackRef.current = fn;
+          }}
+          onSubOverlayChange={setReaderSubOpen}
           onClose={() => setActiveItem(null)}
         />
       )}
@@ -624,6 +919,8 @@ export function App() {
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
+
+      <EffectsLayer ref={effectsRef} enabled={effectsEnabled} />
     </>
   );
 }

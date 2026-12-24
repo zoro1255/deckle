@@ -26,6 +26,7 @@ export type SpineStyle = 'classic' | 'clean' | 'textured';
 export type LibraryDensity = 'compact' | 'comfortable' | 'spacious';
 export type ThemeMode = 'light' | 'dark' | 'amoled' | 'sepia';
 export type ReaderFontFamily = 'serif' | 'sans' | 'mono' | 'system';
+export type QualityMode = 'auto' | 'high' | 'medium' | 'low';
 
 export type TapZoneAction = 'prev' | 'next' | 'toggle-ui' | 'none';
 
@@ -170,6 +171,8 @@ export interface Collection {
   name: string;
   color: string;
   createdAt: number;
+  order?: number;
+  systemKind?: 'comics' | 'manga' | 'books' | 'documents';
 }
 
 export interface WatchedFolder {
@@ -235,6 +238,7 @@ export interface AppSettings {
   clearerPagesEnabled: boolean;
   clearerPagesAutoDisabledReason?: string;
   pageTurnAnimation: boolean;
+  rightSideAlwaysForward: boolean;
   tapZones: TapZoneConfig;
   enableSwipe: boolean;
   enableWheelTurn: boolean;
@@ -250,6 +254,12 @@ export interface AppSettings {
   enableSound: boolean;
   enableHaptics: boolean;
 
+  showRoomDecorations: boolean;
+  visualEffects: boolean;
+  enableTiltParallax: boolean;
+  qualityMode: QualityMode;
+  customPosters?: Record<string, string>;
+  shelvesInitialized?: boolean;
   /** Opt-in automatic LRU eviction of offline cloud downloads (never deletes progress). */
   allowCloudLruEviction: boolean;
   cloudCacheLimitMb: number;
@@ -275,7 +285,7 @@ export interface BackupPayload {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
-  accentColor: '#d97736',
+  accentColor: '#c7a9f2',
   highContrast: false,
   uiScale: 1,
   use3DShelf: true,
@@ -294,6 +304,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sharpScaling: true,
   clearerPagesEnabled: false,
   pageTurnAnimation: false,
+  rightSideAlwaysForward: false,
   tapZones: {
     left: 'prev',
     center: 'toggle-ui',
@@ -323,6 +334,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enableSound: false,
   enableHaptics: false,
 
+  showRoomDecorations: true,
+  visualEffects: true,
+  enableTiltParallax: false,
+  qualityMode: 'auto',
   allowCloudLruEviction: false,
   cloudCacheLimitMb: 1024,
 };

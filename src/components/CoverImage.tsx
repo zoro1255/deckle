@@ -2,11 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { readFileBlob } from '../core/storage';
 import type { LibraryItem } from '../types/library';
 
-const urlCache = new Map<string, { url: string; refs: number }>();
+const urlCache = new Map<string, { url: string; refs: number; revokeTimer?: number }>();
 
 async function acquireCoverUrl(blobKey: string): Promise<string | null> {
   const existing = urlCache.get(blobKey);
   if (existing) {
+    if (existing.revokeTimer !== undefined) {
+      window.clearTimeout(existing.revokeTimer);
+      existing.revokeTimer = undefined;
+    }
     existing.refs++;
     return existing.url;
   }
@@ -21,9 +25,14 @@ function releaseCoverUrl(blobKey: string): void {
   const existing = urlCache.get(blobKey);
   if (!existing) return;
   existing.refs--;
-  if (existing.refs <= 0) {
-    URL.revokeObjectURL(existing.url);
-    urlCache.delete(blobKey);
+  if (existing.refs <= 0 && existing.revokeTimer === undefined) {
+    existing.revokeTimer = window.setTimeout(() => {
+      const latest = urlCache.get(blobKey);
+      if (latest && latest.refs <= 0) {
+        URL.revokeObjectURL(latest.url);
+        urlCache.delete(blobKey);
+      }
+    }, 1200);
   }
 }
 
@@ -63,7 +72,7 @@ export const CoverImage: React.FC<{
         style={{
           width: '100%',
           height: '100%',
-          background: `linear-gradient(145deg, ${item.spineColor}, #141210)`,
+          background: item.spineColor || '#332922',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -85,7 +94,6 @@ export const CoverImage: React.FC<{
       src={src}
       alt={alt ?? item.title}
       className={className}
-      loading="lazy"
       decoding="async"
     />
   );

@@ -41,6 +41,7 @@ export const BookDetailsModal: React.FC<BookDetailsModalProps> = ({
   const [author, setAuthor] = useState(item.author || '');
   const [summary, setSummary] = useState(item.summary || '');
   const [section, setSection] = useState<LibrarySection>(item.section);
+  const [shelfId, setShelfId] = useState<string>(item.collectionIds[0] || '');
   const [isManga, setIsManga] = useState(item.isManga);
   const [isWebtoon, setIsWebtoon] = useState(item.isWebtoon);
   const [direction, setDirection] = useState<ReadingDirection>(item.defaultDirection);
@@ -100,7 +101,9 @@ export const BookDetailsModal: React.FC<BookDetailsModalProps> = ({
         isManga,
         isWebtoon,
         defaultDirection: direction,
-        collectionIds,
+        collectionIds: shelfId
+          ? [shelfId, ...collectionIds.filter((id) => id !== shelfId)]
+          : collectionIds,
         tags: tagsText.split(',').map((t) => t.trim()).filter(Boolean),
         coverPageIndex,
       },
@@ -175,7 +178,38 @@ export const BookDetailsModal: React.FC<BookDetailsModalProps> = ({
               <input className="input" value={author} onChange={(e) => setAuthor(e.target.value)} />
             </div>
             <div className="field">
-              <label>Shelf group</label>
+              <label>Move to shelf</label>
+              <select
+                className="select"
+                aria-label="Move to shelf"
+                value={shelfId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setShelfId(id);
+                  const target = collections.find((c) => c.id === id);
+                  if (target?.systemKind === 'manga') {
+                    setSection('comics');
+                    setIsManga(true);
+                  } else if (target?.systemKind === 'comics') {
+                    setSection('comics');
+                    setIsManga(false);
+                  } else if (target?.systemKind === 'books') {
+                    setSection('books');
+                  } else if (target?.systemKind === 'documents') {
+                    setSection('documents');
+                  }
+                }}
+              >
+                <option value="">No shelf (Not sure)</option>
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Shelf type</label>
               <select className="select" value={section} onChange={(e) => setSection(e.target.value as LibrarySection)}>
                 <option value="comics">Comics</option>
                 <option value="books">Books</option>

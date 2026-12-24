@@ -289,6 +289,7 @@ export async function loadSettings(): Promise<AppSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
+    autoFallbackReason: undefined,
     tapZones: { ...DEFAULT_SETTINGS.tapZones, ...(saved.tapZones ?? {}) },
     toolbar: { ...DEFAULT_SETTINGS.toolbar, ...(saved.toolbar ?? {}) },
     displayFilters: { ...DEFAULT_SETTINGS.displayFilters, ...(saved.displayFilters ?? {}) },
@@ -485,7 +486,10 @@ export function buildBackupPayload(data: {
     seriesOverrides: data.seriesOverrides,
     watchedFolders: data.watchedFolders,
     stats: data.stats,
-    settings: data.settings,
+    settings: {
+      ...data.settings,
+      autoFallbackReason: undefined,
+    },
   };
 }
 
@@ -595,11 +599,20 @@ export async function importBackupFromJson(jsonText: string): Promise<BackupPayl
     }
   }
   for (const b of backup.bookmarks) await tx.objectStore('bookmarks').put(b);
-  for (const c of backup.collections) await tx.objectStore('collections').put(c);
+  if (backup.collections.length > 0) {
+    await tx.objectStore('collections').clear();
+    for (const c of backup.collections) await tx.objectStore('collections').put(c);
+  }
   for (const s of backup.seriesOverrides) await tx.objectStore('seriesOverrides').put(s);
   for (const w of backup.watchedFolders) await tx.objectStore('watchedFolders').put(w);
   await tx.objectStore('meta').put({ key: 'stats', value: backup.stats });
-  await tx.objectStore('meta').put({ key: 'settings', value: backup.settings });
+  await tx.objectStore('meta').put({
+    key: 'settings',
+    value: {
+      ...backup.settings,
+      shelvesInitialized: backup.collections.length > 0 || backup.settings.shelvesInitialized,
+    },
+  });
   await tx.done;
   return backup;
 }

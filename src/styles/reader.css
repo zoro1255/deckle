@@ -2,8 +2,8 @@
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: #12100e;
-  color: #ece6dc;
+  background: #0d0d0d;
+  color: #ede9dd;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -12,7 +12,7 @@
 }
 
 .reader-root.reader-theme-light {
-  background: #f5f2ec;
+  background: #ede9dd;
   color: #1c1916;
 }
 
@@ -37,7 +37,7 @@
   justify-content: center;
 }
 
-/* Header bar — flat, crisp, toggled with H hotkey or center tap */
+/* Floating header bar — fades smoothly without resizing or jumping the page */
 .reader-topbar {
   position: fixed;
   left: 0;
@@ -49,13 +49,23 @@
   justify-content: space-between;
   gap: var(--s2);
   padding: calc(6px + var(--safe-top)) max(var(--s3), var(--safe-right)) 6px max(var(--s3), var(--safe-left));
-  background: var(--bg);
-  color: var(--text);
-  border-bottom: 1px solid var(--border);
+  background: rgba(12, 12, 12, 0.92);
+  color: #ede9dd;
+  border-bottom: 1px solid rgba(237, 233, 221, 0.16);
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+
+.reader-root.reader-theme-light .reader-topbar,
+.reader-root.reader-theme-sepia .reader-topbar {
+  background: rgba(237, 233, 221, 0.94);
+  color: #1a1816;
+  border-bottom-color: rgba(26, 24, 22, 0.18);
 }
 
 .reader-topbar.hidden {
-  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .reader-title-wrap {
@@ -88,7 +98,7 @@
   flex-shrink: 0;
 }
 
-/* Segmented page bar (replaces slider completely!) */
+/* Floating segmented page bar — fades cleanly without shifting layout */
 .seg-bar {
   position: fixed;
   z-index: 88;
@@ -96,8 +106,23 @@
   align-items: center;
   gap: 3px;
   padding: 6px;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: rgba(12, 12, 12, 0.92);
+  color: #ede9dd;
+  border: 1px solid rgba(237, 233, 221, 0.16);
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+
+.reader-root.reader-theme-light .seg-bar,
+.reader-root.reader-theme-sepia .seg-bar {
+  background: rgba(237, 233, 221, 0.94);
+  color: #1a1816;
+  border-color: rgba(26, 24, 22, 0.18);
+}
+
+.seg-bar.is-hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .seg-bar.pos-bottom {
@@ -114,7 +139,7 @@
 .seg-bar.pos-top {
   left: 0;
   right: 0;
-  top: calc(var(--header-offset, 0px) + var(--safe-top));
+  top: calc(52px + var(--safe-top));
   flex-direction: row;
   border-left: none;
   border-right: none;
@@ -122,10 +147,10 @@
 }
 
 .seg-bar.pos-left {
-  top: calc(var(--header-offset, 0px) + var(--safe-top));
+  top: calc(52px + var(--safe-top));
   bottom: var(--safe-bottom);
   left: 0;
-  width: 24px;
+  width: 28px;
   flex-direction: column;
   border-top: none;
   border-bottom: none;
@@ -133,10 +158,10 @@
 }
 
 .seg-bar.pos-right {
-  top: calc(var(--header-offset, 0px) + var(--safe-top));
+  top: calc(52px + var(--safe-top));
   bottom: var(--safe-bottom);
   right: 0;
-  width: 24px;
+  width: 28px;
   flex-direction: column;
   border-top: none;
   border-bottom: none;
@@ -160,7 +185,7 @@
 .seg-block {
   flex: 1;
   min-width: 6px;
-  min-height: 8px;
+  min-height: 24px;
   border: none;
   padding: 0;
   border-radius: 1px;
@@ -220,10 +245,14 @@
 
 .comic-viewport.webtoon {
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   display: block;
-  touch-action: pan-y pinch-zoom;
+  touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
+}
+
+.comic-viewport.zoomed {
+  overflow: hidden !important;
 }
 
 .comic-page-group {
@@ -291,13 +320,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: 100%;
+  width: min(920px, 100%);
   margin: 0 auto;
 }
 
 .webtoon-slot {
   width: 100%;
-  max-width: 920px;
   min-height: 360px;
   display: flex;
   align-items: center;
@@ -311,14 +339,61 @@
   display: block;
 }
 
+/* On-screen reading zoom bar (hides alongside header controls) */
+.reader-zoom-pill {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--seg-bottom-offset, 44px) + var(--safe-bottom));
+  z-index: 89;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 0;
+  background: rgba(12, 12, 12, 0.92);
+  color: #ede9dd;
+  border: 1px solid rgba(237, 233, 221, 0.24);
+  max-width: min(360px, 92vw);
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+
+.reader-root.reader-theme-light .reader-zoom-pill,
+.reader-root.reader-theme-sepia .reader-zoom-pill {
+  background: rgba(237, 233, 221, 0.94);
+  color: #1a1816;
+  border-color: rgba(26, 24, 22, 0.25);
+}
+
+.reader-zoom-pill.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reader-zoom-pill input[type='range'] {
+  width: 108px;
+  accent-color: var(--accent);
+}
+
+.reader-zoom-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
 /* Zoom minimap (shown when zoomed > 1.05) */
 .zoom-minimap {
   position: fixed;
   right: max(var(--s3), var(--safe-right));
-  bottom: calc(44px + var(--safe-bottom));
+  bottom: calc(56px + var(--safe-bottom));
   z-index: 91;
-  width: 104px;
-  height: 146px;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -326,12 +401,22 @@
   pointer-events: auto;
 }
 
-.zoom-minimap img {
+.zoom-minimap-pages {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
+.zoom-minimap-pages img {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   display: block;
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .zoom-minimap-box {
@@ -442,18 +527,18 @@
   height: 100%;
   overflow: auto;
   display: flex;
-  flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: flex-start;
   padding: var(--s4);
-  gap: var(--s4);
+  touch-action: pan-x pan-y;
 }
 
 .pdf-page-canvas {
   display: block;
+  margin: auto;
   background: #fff;
   border: 1px solid var(--border);
-  max-width: 100%;
+  flex-shrink: 0;
 }
 
 /* EPUB & TXT */

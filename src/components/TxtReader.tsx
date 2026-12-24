@@ -94,7 +94,17 @@ export const TxtReader: React.FC<TxtReaderProps> = ({
         const max = Math.max(1, el.scrollHeight - el.clientHeight);
         onProgress(Math.max(0, Math.min(1, el.scrollTop / max)));
       }}
-      onClick={() => onToggleUi()}
+      onClick={(e) => {
+        const sel = window.getSelection?.()?.toString().trim();
+        if (sel) return;
+        const el = e.currentTarget;
+        const rect = el.getBoundingClientRect();
+        const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+        const stepPx = Math.round(el.clientHeight * 0.88);
+        if (rx < 0.30) el.scrollBy({ top: -stepPx, behavior: settings.reduceAnimations ? 'auto' : 'smooth' });
+        else if (rx > 0.70) el.scrollBy({ top: stepPx, behavior: settings.reduceAnimations ? 'auto' : 'smooth' });
+        else onToggleUi();
+      }}
     >
       <article
         className="txt-article"

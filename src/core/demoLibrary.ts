@@ -4,7 +4,8 @@ import {
   Uint8ArrayReader,
   ZipWriter,
 } from '@zip.js/zip.js';
-import type { LibraryItem } from '../types/library';
+import type { Collection, LibraryItem } from '../types/library';
+import { pickAutoShelfId } from './shelfUtils';
 import {
   generateProceduralCoverBlob,
   generateProceduralPageBlob,
@@ -185,7 +186,7 @@ async function buildDemoEpub(title: string, author: string): Promise<Blob> {
  * Populate a clearly labeled procedural DEMO shelf on explicit user click.
  * Never loaded automatically on first launch so the user always sees the clean empty library first.
  */
-export async function installDemoLibrary(): Promise<LibraryItem[]> {
+export async function installDemoLibrary(shelves?: Collection[]): Promise<LibraryItem[]> {
   const now = Date.now();
   const created: LibraryItem[] = [];
 
@@ -233,7 +234,10 @@ export async function installDemoLibrary(): Promise<LibraryItem[]> {
     blobStorage: c1Store,
     blobKey: c1Key,
     isDemo: true,
-    collectionIds: [],
+    collectionIds: (() => {
+      const id = shelves ? pickAutoShelfId({ section: 'comics', isManga: false }, shelves) : undefined;
+      return id ? [id] : [];
+    })(),
     tags: ['demo', 'sample'],
     addedAt: now - 4000,
     lastAccessAt: now,
@@ -286,7 +290,10 @@ export async function installDemoLibrary(): Promise<LibraryItem[]> {
     blobStorage: m1Store,
     blobKey: m1Key,
     isDemo: true,
-    collectionIds: [],
+    collectionIds: (() => {
+      const id = shelves ? pickAutoShelfId({ section: 'comics', isManga: true }, shelves) : undefined;
+      return id ? [id] : [];
+    })(),
     tags: ['demo', 'manga'],
     addedAt: now - 3000,
     lastAccessAt: now,
@@ -339,7 +346,10 @@ export async function installDemoLibrary(): Promise<LibraryItem[]> {
     blobStorage: w1Store,
     blobKey: w1Key,
     isDemo: true,
-    collectionIds: [],
+    collectionIds: (() => {
+      const id = shelves ? pickAutoShelfId({ section: 'comics', isManga: false }, shelves) : undefined;
+      return id ? [id] : [];
+    })(),
     tags: ['demo', 'webtoon'],
     addedAt: now - 2000,
     lastAccessAt: now,
@@ -391,7 +401,10 @@ export async function installDemoLibrary(): Promise<LibraryItem[]> {
     blobStorage: eStore,
     blobKey: eKey,
     isDemo: true,
-    collectionIds: [],
+    collectionIds: (() => {
+      const id = shelves ? pickAutoShelfId({ section: 'books', isManga: false }, shelves) : undefined;
+      return id ? [id] : [];
+    })(),
     tags: ['demo', 'epub'],
     addedAt: now - 1000,
     lastAccessAt: now,
@@ -459,7 +472,10 @@ export async function installDemoLibrary(): Promise<LibraryItem[]> {
     blobStorage: pStore,
     blobKey: pKey,
     isDemo: true,
-    collectionIds: [],
+    collectionIds: (() => {
+      const id = shelves ? pickAutoShelfId({ section: 'documents', isManga: false }, shelves) : undefined;
+      return id ? [id] : [];
+    })(),
     tags: ['demo', 'pdf'],
     addedAt: now - 500,
     lastAccessAt: now,
@@ -525,7 +541,10 @@ export async function installDemoLibrary(): Promise<LibraryItem[]> {
     blobStorage: tStore,
     blobKey: tKey,
     isDemo: true,
-    collectionIds: [],
+    collectionIds: (() => {
+      const id = shelves ? pickAutoShelfId({ section: 'books', isManga: false }, shelves) : undefined;
+      return id ? [id] : [];
+    })(),
     tags: ['demo', 'txt'],
     addedAt: now,
     lastAccessAt: now,

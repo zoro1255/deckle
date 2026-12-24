@@ -129,26 +129,44 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
 
         view.addEventListener('load', (ev: Event) => {
           const { doc } = (ev as CustomEvent<{ doc: Document }>).detail;
+          let clickTimer: number | null = null;
+          doc.addEventListener('dblclick', () => {
+            if (clickTimer !== null) {
+              window.clearTimeout(clickTimer);
+              clickTimer = null;
+            }
+          });
           doc.addEventListener('click', (clickEv) => {
             if ((clickEv.target as HTMLElement)?.closest?.('a[href]')) return;
-            if (view.isFixedLayout) {
-              // Fixed-layout iframes are CSS-scaled, so use outer host viewport coordinates for tap zones.
-              onToggleUi();
-              return;
-            }
-            const w = doc.defaultView?.innerWidth || window.innerWidth;
-            const rx = clickEv.clientX / Math.max(1, w);
-            if (rx < 0.28) {
-              void view.prev();
-              playPageTurnSound(settings.enableSound);
-              triggerHaptic(settings.enableHaptics, 8);
-            } else if (rx > 0.72) {
-              void view.next();
-              playPageTurnSound(settings.enableSound);
-              triggerHaptic(settings.enableHaptics, 8);
+            const sel = doc.getSelection?.()?.toString().trim();
+            if (sel) return;
+            const hostRect = hostRef.current?.getBoundingClientRect();
+            let rx = 0.5;
+            if (view.isFixedLayout || !hostRect) {
+              const winW = doc.defaultView?.innerWidth || window.innerWidth;
+              rx = clickEv.clientX / Math.max(1, winW);
             } else {
-              onToggleUi();
+              const w = doc.defaultView?.innerWidth || hostRect.width || window.innerWidth;
+              rx = clickEv.clientX / Math.max(1, w);
             }
+            if (clickTimer !== null) window.clearTimeout(clickTimer);
+            clickTimer = window.setTimeout(() => {
+              clickTimer = null;
+              const isRtl = settings.defaultDirection === 'rtl' && !settings.rightSideAlwaysForward;
+              if (rx < 0.30) {
+                if (isRtl) void view.next();
+                else void view.prev();
+                playPageTurnSound(settings.enableSound);
+                triggerHaptic(settings.enableHaptics, 8);
+              } else if (rx > 0.70) {
+                if (isRtl) void view.prev();
+                else void view.next();
+                playPageTurnSound(settings.enableSound);
+                triggerHaptic(settings.enableHaptics, 8);
+              } else {
+                onToggleUi();
+              }
+            }, 220);
           });
         });
 
@@ -259,9 +277,14 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
       <div
         ref={hostRef}
         className="epub-host"
-        onClick={() => {
-          // Ensure clicks in fixed-layout margins outside the scaled iframe still toggle UI chrome.
-          if (viewRef.current?.isFixedLayout) onToggleUi();
+        onClick={(e) => {
+          if (e.target !== hostRef.current) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+          const isRtl = settings.defaultDirection === 'rtl' && !settings.rightSideAlwaysForward;
+          if (rx < 0.30) void (isRtl ? viewRef.current?.next() : viewRef.current?.prev());
+          else if (rx > 0.70) void (isRtl ? viewRef.current?.prev() : viewRef.current?.next());
+          else onToggleUi();
         }}
       />
     </div>

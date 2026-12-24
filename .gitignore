@@ -7,6 +7,9 @@ dev-dist
 *.local
 test-fixtures/
 test-screenshots/
+test-results/
+playwright-report/
+design-reference/
 .DS_Store
 Thumbs.db
 

@@ -1,8 +1,10 @@
 import type {
+  Collection,
   FormatType,
   LibraryItem,
   SeriesOverride,
 } from '../types/library';
+import { pickAutoShelfId } from './shelfUtils';
 import {
   classifyLibraryItem,
   detectFormatBySignature,
@@ -46,6 +48,7 @@ export interface ImportOutcome {
 export interface ImportOptions {
   existingItems: LibraryItem[];
   seriesOverrides: SeriesOverride[];
+  shelves?: Collection[];
   fsHandle?: FileSystemFileHandle;
   linkOnly?: boolean;
   signal?: AbortSignal;
@@ -195,7 +198,6 @@ export async function importSingleFile(
     tags: [],
     addedAt: now,
     lastAccessAt: now,
-    sortOrder: now,
   };
 
   onItemAppeared?.(placeholder);
@@ -385,6 +387,12 @@ export async function importSingleFile(
   });
 
   const seriesOverride = seriesOverrides.find((s) => s.seriesKey === parsedSeries.seriesKey);
+  const autoSection = seriesOverride?.section ?? classification.section;
+  const autoIsManga = seriesOverride?.isManga ?? classification.isManga;
+  const autoShelfId =
+    opts.shelves && autoSection !== 'needs_review'
+      ? pickAutoShelfId({ section: autoSection, isManga: autoIsManga }, opts.shelves)
+      : undefined;
 
   const finalItem: LibraryItem = {
     ...placeholder,
@@ -401,9 +409,9 @@ export async function importSingleFile(
     detectionConfidence: confidence,
     detectionReason: `${detectionReason} ${classification.reason}`,
     isHeuristic: classification.isHeuristic,
-    section: seriesOverride?.section ?? classification.section,
+    section: autoSection,
     sectionManualOverride: Boolean(seriesOverride?.section),
-    isManga: seriesOverride?.isManga ?? classification.isManga,
+    isManga: autoIsManga,
     isWebtoon: seriesOverride?.isWebtoon ?? classification.isWebtoon,
     defaultDirection: seriesOverride?.direction ?? classification.defaultDirection,
     pageCount,
@@ -412,6 +420,7 @@ export async function importSingleFile(
     spineColor,
     hasCover,
     importPending: false,
+    collectionIds: autoShelfId ? [autoShelfId] : [],
     blobStorage,
     blobKey,
     fsHandleKey,
@@ -564,7 +573,6 @@ export async function importLooseImageSet(
     tags: [],
     addedAt: now,
     lastAccessAt: now,
-    sortOrder: now,
   };
 
   await putItem(item);

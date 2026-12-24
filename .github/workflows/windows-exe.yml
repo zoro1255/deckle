@@ -1,0 +1,97 @@
+name: Build Windows App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Attach Windows installers to GitHub Release'
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Release tag (used on manual dispatch)'
+        required: false
+        type: string
+        default: 'v0.3.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows installers (NSIS .exe + MSI)
+        run: npx tauri build
+
+      - name: Prepare and verify installers
+        shell: bash
+        run: |
+          NSIS_EXE=$(find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.exe' | head -n 1 || true)
+          MSI_PKG=$(find src-tauri/target/release/bundle/msi -maxdepth 1 -name '*.msi' | head -n 1 || true)
+          if [ -z "$NSIS_EXE" ]; then
+            echo "NSIS installer (.exe) not found!" >&2
+            ls -laR src-tauri/target/release/bundle || true
+            exit 1
+          fi
+          cp "$NSIS_EXE" Deckle-Setup.exe
+          echo "=== Deckle-Setup.exe ==="
+          ls -lh Deckle-Setup.exe
+          sha256sum Deckle-Setup.exe
+          if [ -n "$MSI_PKG" ]; then
+            cp "$MSI_PKG" Deckle.msi
+            echo "=== Deckle.msi ==="
+            ls -lh Deckle.msi
+            sha256sum Deckle.msi
+          fi
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: Deckle-windows
+          path: |
+            Deckle-Setup.exe
+            Deckle.msi
+          if-no-files-found: error
+
+      - name: Attach installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+        run: |
+          FILES="Deckle-Setup.exe"
+          if [ -f Deckle.msi ]; then
+            FILES="$FILES Deckle.msi"
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" $FILES \
+              --title "Deckle $TAG" \
+              --notes "Deckle $TAG for Windows (unsigned Tauri 2 build using WebView2; Windows SmartScreen may show 'Unknown publisher' warning on first run)."
+          fi

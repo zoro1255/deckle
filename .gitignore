@@ -10,6 +10,8 @@ test-screenshots/
 test-results/
 playwright-report/
 design-reference/
+src-tauri/target/
+src-tauri/gen/
 .DS_Store
 Thumbs.db
 

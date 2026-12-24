@@ -21,6 +21,17 @@ Download the latest Android APK from GitHub Releases:
 
 ---
 
+## Download Windows App
+
+Download the latest Windows installer from GitHub Releases:
+
+- **Installer (recommended, no admin rights required):** https://github.com/zoro1255/deckle/releases/latest/download/Deckle-Setup.exe
+- **MSI package:** https://github.com/zoro1255/deckle/releases/latest/download/Deckle.msi
+
+*Built automatically via GitHub Actions (`.github/workflows/windows-exe.yml`) with Tauri 2 (Windows 10/11, uses Microsoft Edge WebView2). Unsigned build: Windows SmartScreen may show a "Windows protected your PC" prompt on first launch (click **More info → Run anyway**).*
+
+---
+
 ## Scripts & Local Setup
 
 Prerequisites: Node.js 24+, npm 11+.

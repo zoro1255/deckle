@@ -24,6 +24,7 @@ interface PanelShelfDB extends DBSchema {
   meta: { key: string; value: { key: string; value: unknown } };
   blobs: { key: string; value: { key: string; blob: Blob; size: number; updatedAt: number } };
   fsHandles: { key: string; value: { key: string; handle: FileSystemFileHandle; updatedAt: number } };
+  dirHandles: { key: string; value: { key: string; name: string; handle: FileSystemDirectoryHandle; updatedAt: number } };
 }
 
 let dbPromise: Promise<IDBPDatabase<PanelShelfDB>> | null = null;
@@ -58,6 +59,9 @@ export function getDB(): Promise<IDBPDatabase<PanelShelfDB>> {
         }
         if (!db.objectStoreNames.contains('fsHandles')) {
           db.createObjectStore('fsHandles', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('dirHandles')) {
+          db.createObjectStore('dirHandles', { keyPath: 'key' });
         }
       },
     });
@@ -119,7 +123,7 @@ export async function saveFileBlob(
 
 export async function readFileBlob(
   key: string,
-  backend?: 'opfs' | 'idb' | 'none' | 'fs-handle',
+  backend?: 'opfs' | 'idb' | 'none' | 'fs-handle' | 'dir-handle',
 ): Promise<Blob | null> {
   if (backend === 'opfs' || backend === undefined) {
     const dir = await getOpfsDir();
@@ -151,8 +155,54 @@ export async function deleteFileBlob(key: string): Promise<void> {
   await db.delete('blobs', key);
 }
 
-/** Resolve a readable Blob/File for an item (supports OPFS, IndexedDB, and linked FS handle). */
+async function ensureDirReadPermission(
+  handle: FileSystemDirectoryHandle,
+): Promise<boolean> {
+  const h = handle as FileSystemDirectoryHandle & {
+    queryPermission?: (desc: { mode: 'read' }) => Promise<PermissionState>;
+    requestPermission?: (desc: { mode: 'read' }) => Promise<PermissionState>;
+  };
+  if (typeof h.queryPermission !== 'function') return true;
+  let perm = await h.queryPermission({ mode: 'read' });
+  if (perm !== 'granted' && typeof h.requestPermission === 'function') {
+    perm = await h.requestPermission({ mode: 'read' });
+  }
+  return perm === 'granted';
+}
+
+export async function resolveFileHandleFromDir(
+  dirHandleKey: string,
+  relativePath: string,
+): Promise<FileSystemFileHandle | null> {
+  const db = await getDB();
+  const rec = await db.get('dirHandles', dirHandleKey);
+  if (!rec) return null;
+  try {
+    const ok = await ensureDirReadPermission(rec.handle);
+    if (!ok) return null;
+    const parts = relativePath.split('/').filter(Boolean);
+    if (parts.length === 0) return null;
+    let cur: FileSystemDirectoryHandle = rec.handle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = await cur.getDirectoryHandle(parts[i]);
+    }
+    return await cur.getFileHandle(parts[parts.length - 1]);
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve a readable Blob/File for an item (supports OPFS, IndexedDB, file handle, and folder handle). */
 export async function resolveItemBlob(item: LibraryItem): Promise<Blob | null> {
+  if (item.blobStorage === 'dir-handle' && item.dirHandleKey && item.relativePath) {
+    const fh = await resolveFileHandleFromDir(item.dirHandleKey, item.relativePath);
+    if (!fh) return null;
+    try {
+      return await fh.getFile();
+    } catch {
+      return null;
+    }
+  }
   if (item.blobStorage === 'fs-handle' && item.fsHandleKey) {
     const db = await getDB();
     const rec = await db.get('fsHandles', item.fsHandleKey);
@@ -186,6 +236,22 @@ export async function saveFsHandle(key: string, handle: FileSystemFileHandle): P
 export async function deleteFsHandle(key: string): Promise<void> {
   const db = await getDB();
   await db.delete('fsHandles', key);
+}
+
+export async function saveDirHandle(
+  key: string,
+  name: string,
+  handle: FileSystemDirectoryHandle,
+): Promise<void> {
+  const db = await getDB();
+  await db.put('dirHandles', { key, name, handle, updatedAt: Date.now() });
+}
+
+export async function getDirHandle(
+  key: string,
+): Promise<{ key: string; name: string; handle: FileSystemDirectoryHandle } | undefined> {
+  const db = await getDB();
+  return db.get('dirHandles', key);
 }
 
 export async function getAllItems(): Promise<LibraryItem[]> {
@@ -369,6 +435,9 @@ export interface StorageStatus {
   persisted: boolean;
   opfsAvailable: boolean;
   offlineCloudBytes: number;
+  copiedLocalBytes: number;
+  copiedLocalCount: number;
+  linkedLocalCount: number;
 }
 
 export async function getStorageStatus(items: LibraryItem[]): Promise<StorageStatus> {
@@ -397,12 +466,27 @@ export async function getStorageStatus(items: LibraryItem[]): Promise<StorageSta
     .filter((it) => it.sourceKind === 'cloud' && it.offlineState === 'available-offline' && it.blobKey)
     .reduce((sum, it) => sum + (it.fileSize || 0), 0);
 
+  const copiedLocal = items.filter(
+    (it) =>
+      it.sourceKind === 'local' &&
+      !it.isDemo &&
+      it.blobKey &&
+      (it.blobStorage === 'opfs' || it.blobStorage === 'idb'),
+  );
+  const copiedLocalBytes = copiedLocal.reduce((sum, it) => sum + (it.fileSize || 0), 0);
+  const linkedLocalCount = items.filter(
+    (it) => it.blobStorage === 'fs-handle' || it.blobStorage === 'dir-handle',
+  ).length;
+
   return {
     usageBytes,
     quotaBytes,
     persisted,
     opfsAvailable: caps.hasOPFS,
     offlineCloudBytes,
+    copiedLocalBytes,
+    copiedLocalCount: copiedLocal.length,
+    linkedLocalCount,
   };
 }
 

@@ -24,10 +24,12 @@ export const ParallaxHero: React.FC<ParallaxHeroProps> = ({
   const [shift, setShift] = useState({ x: 0, y: 0 });
   const [tiltError, setTiltError] = useState<string | null>(null);
 
+  const hasStarted = Boolean(progress && (progress.percent > 0 || progress.pageIndex > 0));
   const pct = progress ? Math.round(progress.percent * 100) : 0;
   const cleanTitle = item.title.replace(/^DEMO:\s*/i, '');
+  const ctaLabel = hasStarted ? 'Continue reading' : 'Start reading';
 
-  // Opt-in phone tilt parallax — never prompts iOS permission unless user taps the toggle!
+  // Opt-in phone tilt parallax — never prompts iOS permission unless user turns it on
   useEffect(() => {
     if (!tiltEnabled || !effectsEnabled) {
       setShift({ x: 0, y: 0 });
@@ -36,7 +38,7 @@ export const ParallaxHero: React.FC<ParallaxHeroProps> = ({
     const onOrient = (e: DeviceOrientationEvent) => {
       const gx = Math.max(-25, Math.min(25, e.gamma ?? 0)) / 25;
       const by = Math.max(-25, Math.min(25, (e.beta ?? 45) - 45)) / 25;
-      setShift({ x: gx * 18, y: by * 12 });
+      setShift({ x: gx * 12, y: by * 8 });
     };
     window.addEventListener('deviceorientation', onOrient);
     return () => window.removeEventListener('deviceorientation', onOrient);
@@ -76,7 +78,7 @@ export const ParallaxHero: React.FC<ParallaxHeroProps> = ({
         const rect = e.currentTarget.getBoundingClientRect();
         const nx = (e.clientX - rect.left) / Math.max(1, rect.width) - 0.5;
         const ny = (e.clientY - rect.top) / Math.max(1, rect.height) - 0.5;
-        setShift({ x: nx * 22, y: ny * 14 });
+        setShift({ x: nx * 14, y: ny * 9 });
       }}
       onPointerLeave={() => {
         if (!tiltEnabled) setShift({ x: 0, y: 0 });
@@ -84,7 +86,9 @@ export const ParallaxHero: React.FC<ParallaxHeroProps> = ({
     >
       <div className="parallax-side">
         <div className="parallax-kicker">
-          {pct > 0 ? `${pct}% read · Page ${(progress?.pageIndex ?? 0) + 1} of ${item.pageCount}` : `${item.pageCount} pages · ${item.format.toUpperCase()}`}
+          {hasStarted
+            ? `${pct}% read · Page ${(progress?.pageIndex ?? 0) + 1} of ${item.pageCount}`
+            : `${item.pageCount} pages · ${item.format.toUpperCase()}`}
         </div>
         <h2 className="parallax-side-title">{cleanTitle}</h2>
         <p className="parallax-side-sub">
@@ -96,7 +100,7 @@ export const ParallaxHero: React.FC<ParallaxHeroProps> = ({
             className="btn-lilac"
             onClick={() => onContinue(item)}
           >
-            <BookOpen size={16} /> Continue reading
+            <BookOpen size={15} /> {ctaLabel}
           </button>
           {effectsEnabled && (
             <button
@@ -113,32 +117,21 @@ export const ParallaxHero: React.FC<ParallaxHeroProps> = ({
         {tiltError && <div className="parallax-note">{tiltError}</div>}
       </div>
 
+      {/* Title is cleanly beside the cover — never hidden behind it */}
       <div className="parallax-stage">
-        {/* Huge condensed title BEHIND foreground cover (never cuts characters out of cover!) */}
-        <div
-          className="parallax-bg-title"
-          aria-hidden="true"
-          style={{
-            transform: effectsEnabled
-              ? `translate3d(${(-shift.x * 0.9).toFixed(1)}px, ${(-shift.y * 0.7).toFixed(1)}px, 0)`
-              : undefined,
-          }}
-        >
-          {cleanTitle.toUpperCase()}
-        </div>
         <button
           type="button"
           className="parallax-cover-frame"
           data-liquid-surface=""
           onClick={() => onContinue(item)}
-          aria-label={`Continue reading ${cleanTitle}`}
+          aria-label={`${ctaLabel}: ${cleanTitle}`}
           style={{
             transform: effectsEnabled
-              ? `translate3d(${(shift.x * 0.75).toFixed(1)}px, ${(shift.y * 0.75).toFixed(1)}px, 0)`
+              ? `translate3d(${(shift.x * 0.7).toFixed(1)}px, ${(shift.y * 0.7).toFixed(1)}px, 0)`
               : undefined,
           }}
         >
-          <CoverImage item={item} className="parallax-cover-img" />
+          <CoverImage item={item} preferLarge className="parallax-cover-img" />
         </button>
       </div>
     </section>

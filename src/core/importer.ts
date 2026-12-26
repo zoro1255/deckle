@@ -1,3 +1,4 @@
+import { APP_CONFIG } from '../config/appConfig';
 import type {
   Collection,
   FormatType,
@@ -50,6 +51,8 @@ export interface ImportOptions {
   seriesOverrides: SeriesOverride[];
   shelves?: Collection[];
   fsHandle?: FileSystemFileHandle;
+  dirHandleKey?: string;
+  relativePath?: string;
   linkOnly?: boolean;
   signal?: AbortSignal;
   /** Called immediately when the placeholder book appears on the shelf (before cover/details finish). */
@@ -84,6 +87,8 @@ export async function importSingleFile(
     existingItems,
     seriesOverrides,
     fsHandle,
+    dirHandleKey,
+    relativePath,
     linkOnly,
     signal,
     onItemAppeared,
@@ -191,7 +196,7 @@ export async function importSingleFile(
     accentColor: palette.accent,
     hasCover: false,
     importPending: true,
-    sourceKind: linkOnly && fsHandle ? 'linked-handle' : 'local',
+    sourceKind: linkOnly && (fsHandle || (dirHandleKey && relativePath)) ? 'linked-handle' : 'local',
     offlineState: 'available-offline',
     blobStorage: 'none',
     collectionIds: [],
@@ -217,7 +222,9 @@ export async function importSingleFile(
 
   const saveTask = (async () => {
     const ts = performance.now();
-    if (linkOnly && fsHandle) {
+    if (linkOnly && dirHandleKey && relativePath) {
+      blobStorage = 'dir-handle';
+    } else if (linkOnly && fsHandle) {
       fsHandleKey = `fsh-${itemId}`;
       await saveFsHandle(fsHandleKey, fsHandle);
       blobStorage = 'fs-handle';
@@ -246,7 +253,13 @@ export async function importSingleFile(
 
   try {
     if (sig.isArchive) {
-      const res = await inspectArchiveBlob(file, file.name, format, 360, 540);
+      const res = await inspectArchiveBlob(
+        file,
+        file.name,
+        format,
+        APP_CONFIG.thumbnailMaxWidth,
+        APP_CONFIG.thumbnailMaxHeight,
+      );
       if (res.error) {
         await saveTask.catch(() => undefined);
         if (blobKey || fsHandleKey) await deleteItemRecord(itemId).catch(() => undefined);
@@ -328,7 +341,12 @@ export async function importSingleFile(
       pageCount = Math.max(1, Math.round(file.size / 1800));
     } else if (format === 'images') {
       pageCount = 1;
-      const thumb = (await createThumbnailBlob(file, 360, 540)) ?? file;
+      const thumb =
+        (await createThumbnailBlob(
+          file,
+          APP_CONFIG.thumbnailMaxWidth,
+          APP_CONFIG.thumbnailMaxHeight,
+        )) ?? file;
       const dom = await extractDominantColorFromBlob(thumb);
       if (dom) spineColor = dom;
       coverBlobKey = `cover-${itemId}`;
@@ -358,7 +376,7 @@ export async function importSingleFile(
   const author =
     epubAuthor || pdfMeta?.author || comicInfo?.writer || comicInfo?.penciller;
 
-  if (!coverBlobKey) {
+    if (!coverBlobKey) {
     coverBlobKey = `cover-${itemId}`;
     const generated = await generateProceduralCoverBlob({
       title,
@@ -366,6 +384,8 @@ export async function importSingleFile(
       badge: format === 'epub-fixed' ? 'FIXED BOOK' : format.toUpperCase(),
       baseColor: spineColor,
       accentColor: palette.accent,
+      width: APP_CONFIG.thumbnailMaxWidth,
+      height: APP_CONFIG.thumbnailMaxHeight,
       isDemo: false,
     });
     await saveFileBlob(coverBlobKey, generated, true);
@@ -424,6 +444,8 @@ export async function importSingleFile(
     blobStorage,
     blobKey,
     fsHandleKey,
+    dirHandleKey: linkOnly && dirHandleKey && relativePath ? dirHandleKey : undefined,
+    relativePath: linkOnly && dirHandleKey && relativePath ? relativePath : undefined,
     comicInfo,
   };
 
@@ -451,7 +473,12 @@ export async function importSingleFile(
  * while letting the user keep using the app or cancel at any time.
  */
 export async function importFilesBatch(
-  entries: Array<{ file: File; handle?: FileSystemFileHandle }>,
+  entries: Array<{
+    file: File;
+    handle?: FileSystemFileHandle;
+    dirHandleKey?: string;
+    relativePath?: string;
+  }>,
   opts: ImportOptions & {
     linkOnly?: boolean;
     onBatchProgress?: (done: number, total: number, currentName: string) => void;
@@ -470,13 +497,16 @@ export async function importFilesBatch(
       if (opts.signal?.aborted) break;
       const idx = cursor++;
       if (idx >= total) break;
-      const { file, handle } = entries[idx];
+      const { file, handle, dirHandleKey, relativePath } = entries[idx];
       opts.onBatchProgress?.(finished + 1, total, file.name);
+      const canLink = Boolean(opts.linkOnly && (handle || (dirHandleKey && relativePath)));
       const res = await importSingleFile(file, {
         ...opts,
         existingItems: rolling,
         fsHandle: handle,
-        linkOnly: Boolean(opts.linkOnly && handle),
+        dirHandleKey,
+        relativePath,
+        linkOnly: canLink,
       });
       results[idx] = res;
       if (res.item && res.status === 'imported') {

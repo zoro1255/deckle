@@ -22,7 +22,7 @@ import type {
   ReadingProgress,
 } from '../types/library';
 import { openArchiveSession, type OpenedArchiveSession } from '../core/archiveService';
-import { readFileBlob, resolveItemBlob } from '../core/storage';
+import { putItem, readFileBlob, resolveItemBlob, saveFileBlob, saveFsHandle } from '../core/storage';
 import { getCloudProvider } from '../cloud/CloudProvider';
 import { downloadCloudItemOffline, hasRemoteFileChanged } from '../cloud/cloudSync';
 import { ComicReader, type ComicPageProvider } from './ComicReader';
@@ -38,6 +38,7 @@ import { checkUpscalerDeviceSupport } from '../core/pageUpscaler';
 
 interface ReaderViewProps {
   item: LibraryItem;
+  ephemeralFile?: File | null;
   allItems: LibraryItem[];
   initialProgress?: ReadingProgress;
   bookmarks: BookmarkEntry[];
@@ -60,6 +61,7 @@ type DrawerTab = 'toc' | 'settings' | 'search' | null;
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
   item: initialItem,
+  ephemeralFile,
   allItems,
   initialProgress,
   bookmarks,
@@ -152,9 +154,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [settings.pageBarPosition, scheduleAutoHide, revealControls]);
 
   const [loadState, setLoadState] = useState<
-    'loading' | 'ready' | 'offline' | 'sign-in' | 'error'
+    'loading' | 'ready' | 'offline' | 'sign-in' | 'missing-file' | 'error'
   >('loading');
   const [loadMessage, setLoadMessage] = useState('Opening book…');
+  const locateInputRef = useRef<HTMLInputElement>(null);
   const [dlProgress, setDlProgress] = useState<{ loaded: number; total?: number } | null>(null);
   const [remoteChangedWarn, setRemoteChangedWarn] = useState(false);
 
@@ -234,6 +237,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const flushProgress = useCallback(
     (overrides?: Partial<ReadingProgress>, saveSeriesOverride = false) => {
+      if (item.sourceKind === 'ephemeral') return;
       const percent =
         item.format === 'txt'
           ? scrollRatio
@@ -328,7 +332,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         return;
       }
 
-      let blob = await resolveItemBlob(targetItem);
+      let blob = ephemeralFile ?? (await resolveItemBlob(targetItem));
 
       if (!blob && targetItem.sourceKind === 'cloud' && targetItem.cloudRef) {
         if (!navigator.onLine) {
@@ -419,12 +423,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
 
       if (!blob) {
-        setLoadState('error');
-        setLoadMessage(
-          targetItem.blobStorage === 'fs-handle'
-            ? 'This linked file could not be read. It may have moved, or your browser needs permission again.'
-            : 'This book file is not saved on this device. Please add it again.',
-        );
+        if (targetItem.blobStorage === 'fs-handle' || targetItem.blobStorage === 'dir-handle') {
+          setLoadState('missing-file');
+          setLoadMessage(
+            "Can't find this file. It may have been moved, renamed, or deleted. Locate it to keep reading — your saved progress and bookmarks are safe.",
+          );
+        } else {
+          setLoadState('error');
+          setLoadMessage('This book file is not saved on this device. Please add it again.');
+        }
         return;
       }
 
@@ -478,6 +485,65 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
     };
   }, [initialItem, openContent]);
+
+  const handleLocateRelink = async (file: File, handle?: FileSystemFileHandle) => {
+    let updated: LibraryItem;
+    if (handle) {
+      const fshKey = item.fsHandleKey || `fsh-${item.id}`;
+      await saveFsHandle(fshKey, handle);
+      updated = {
+        ...item,
+        fileName: file.name,
+        fileSize: file.size,
+        sourceKind: 'linked-handle',
+        blobStorage: 'fs-handle',
+        fsHandleKey: fshKey,
+        dirHandleKey: undefined,
+        relativePath: undefined,
+        blobKey: undefined,
+        lastError: undefined,
+      };
+    } else {
+      const bKey = item.blobKey || `blob-${item.id}`;
+      const backend = await saveFileBlob(bKey, file);
+      updated = {
+        ...item,
+        fileName: file.name,
+        fileSize: file.size,
+        sourceKind: 'local',
+        blobStorage: backend,
+        blobKey: bKey,
+        dirHandleKey: undefined,
+        relativePath: undefined,
+        lastError: undefined,
+      };
+    }
+    await putItem(updated);
+    setItem(updated);
+    onItemUpdated(updated);
+    await openContent(updated);
+  };
+
+  const handleLocateButton = async () => {
+    const picker = (window as Window & {
+      showOpenFilePicker?: (opts: unknown) => Promise<FileSystemFileHandle[]>;
+    }).showOpenFilePicker;
+    if (typeof picker === 'function') {
+      try {
+        const handles = await picker({ multiple: false });
+        if (handles[0]) {
+          const f = await handles[0].getFile();
+          await handleLocateRelink(f, handles[0]);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          locateInputRef.current?.click();
+        }
+      }
+      return;
+    }
+    locateInputRef.current?.click();
+  };
 
   const handleReconnect = async () => {
     if (!item.cloudRef) return;
@@ -779,6 +845,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" className="btn btn-primary" onClick={() => void handleReconnect()}>
                 Reconnect Drive
+              </button>
+              <button type="button" className="btn" onClick={handleClose}>
+                Back to shelf
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loadState === 'missing-file' && (
+          <div className="reader-state">
+            <h2>Can&rsquo;t find this file</h2>
+            <p>{loadMessage}</p>
+            <input
+              ref={locateInputRef}
+              type="file"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void handleLocateRelink(f);
+              }}
+            />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button type="button" className="btn btn-primary" onClick={() => void handleLocateButton()}>
+                Locate
               </button>
               <button type="button" className="btn" onClick={handleClose}>
                 Back to shelf

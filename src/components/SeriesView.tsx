@@ -54,7 +54,6 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   }
 
   const safeIdx = Math.min(activeVolIdx, activeGroup.volumes.length - 1);
-  const letters = activeGroup.name.toUpperCase().replace(/\s+/g, ' ').split('');
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
@@ -68,6 +67,11 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
       onOpenItem(activeGroup.volumes[safeIdx]);
     }
   };
+
+  const singleVol = activeGroup.volumes.length === 1 ? activeGroup.volumes[0] : null;
+  const singleProg = singleVol ? progressMap.get(singleVol.progressKey) : undefined;
+  const singlePct = singleProg ? Math.round(singleProg.percent * 100) : 0;
+  const singleStarted = Boolean(singleProg && (singleProg.percent > 0 || singleProg.pageIndex > 0));
 
   return (
     <section className="series-page" aria-label="Series accordion">
@@ -88,89 +92,114 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
         ))}
       </div>
 
-      {/* Tall vertical accordion strips on desktop; horizontal bands on phones */}
-      <div
-        className="series-accordion"
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-        role="listbox"
-        aria-label={`${activeGroup.name} volumes`}
-      >
-        {activeGroup.volumes.map((vol, i) => {
-          const isActive = i === safeIdx;
-          const prog = progressMap.get(vol.progressKey);
-          const pct = prog ? Math.round(prog.percent * 100) : 0;
-          const volLabel = vol.volume || vol.number || String(i + 1);
-          // Distribute series display name letters across strips like accordion.png.png
-          const spanLetter =
-            letters[Math.min(letters.length - 1, Math.floor((i / Math.max(1, activeGroup.volumes.length)) * letters.length))] ||
-            '';
-
-          return (
-            <div
-              key={vol.id}
-              className={`accordion-strip ${isActive ? 'active' : ''}`}
-              role="option"
-              aria-selected={isActive}
-              data-liquid-surface=""
-              onMouseEnter={() => setActiveVolIdx(i)}
-              onClick={() => {
-                if (isActive) onOpenItem(vol);
-                else setActiveVolIdx(i);
-              }}
-            >
-              <CoverImage item={vol} className="accordion-bg" />
-              <div className="accordion-scrim" />
-
-              {!isActive && (
-                <div className="accordion-closed-label">
-                  <span className="accordion-vol-vertical">Vol. {volLabel}</span>
-                </div>
-              )}
-
-              {isActive && (
-                <div className="accordion-content">
-                  <div className="accordion-eyebrow">
-                    Vol. {volLabel} · {vol.format.toUpperCase()}
-                  </div>
-                  <h2 className="accordion-title">{vol.title.replace(/^DEMO:\s*/i, '')}</h2>
-                  <div className="accordion-stats">
-                    <span>{vol.pageCount} pages</span>
-                    <span>·</span>
-                    <span>{pct > 0 ? `${pct}% read` : 'Not started'}</span>
-                  </div>
-                  <div className="accordion-progress">
-                    <span style={{ width: `${pct}%` }} />
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-lilac accordion-read-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenItem(vol);
-                    }}
-                  >
-                    <BookOpen size={15} /> Read
-                  </button>
-                </div>
-              )}
-
-              {activeGroup.volumes.length > 1 && (
-                <div className="accordion-giant-letter" aria-hidden="true">
-                  {spanLetter}
-                </div>
-              )}
+      {singleVol ? (
+        <article className="series-single-card" aria-label={singleVol.title}>
+          <div className="series-single-cover-box" data-liquid-surface="">
+            <CoverImage item={singleVol} preferLarge className="cover-blur-bg" alt="" />
+            <CoverImage item={singleVol} preferLarge className="cover-whole-fg" />
+          </div>
+          <div className="series-single-info">
+            <div className="accordion-eyebrow">
+              {activeGroup.name} · {singleVol.format.toUpperCase()}
             </div>
-          );
-        })}
+            <h2 className="editorial-display" style={{ fontSize: 'clamp(1.8rem, 3.6vw, 2.8rem)' }}>
+              {singleVol.title.replace(/^DEMO:\s*/i, '')}
+            </h2>
+            {singleVol.author && (
+              <div className="muted" style={{ fontSize: '0.92rem' }}>{singleVol.author}</div>
+            )}
+            <div className="accordion-stats" style={{ color: 'var(--text-muted)' }}>
+              <span>{singleVol.pageCount} pages</span>
+              <span>·</span>
+              <span>{singleStarted ? `${singlePct}% read` : 'Not started'}</span>
+            </div>
+            <div className="accordion-progress" style={{ maxWidth: 280 }}>
+              <span style={{ width: `${singlePct}%` }} />
+            </div>
+            <button
+              type="button"
+              className="btn-lilac"
+              style={{ alignSelf: 'flex-start', marginTop: 6 }}
+              onClick={() => onOpenItem(singleVol)}
+            >
+              <BookOpen size={15} /> {singleStarted ? 'Continue reading' : 'Start reading'}
+            </button>
+          </div>
+        </article>
+      ) : (
+        /* Multi-volume image accordion: whole cover over blurred copy + ONE series name line across all strips */
+        <div
+          className="series-accordion"
+          tabIndex={0}
+          onKeyDown={handleKeyDown}
+          role="listbox"
+          aria-label={`${activeGroup.name} volumes`}
+        >
+          {activeGroup.volumes.map((vol, i) => {
+            const isActive = i === safeIdx;
+            const prog = progressMap.get(vol.progressKey);
+            const pct = prog ? Math.round(prog.percent * 100) : 0;
+            const hasStarted = Boolean(prog && (prog.percent > 0 || prog.pageIndex > 0));
+            const volLabel = vol.volume || vol.number || String(i + 1);
 
-        {/* If single volume, show full huge series word cleanly across bottom */}
-        {activeGroup.volumes.length === 1 && (
+            return (
+              <div
+                key={vol.id}
+                className={`accordion-strip ${isActive ? 'active' : ''}`}
+                role="option"
+                aria-selected={isActive}
+                data-liquid-surface=""
+                onMouseEnter={() => setActiveVolIdx(i)}
+                onClick={() => {
+                  if (isActive) onOpenItem(vol);
+                  else setActiveVolIdx(i);
+                }}
+              >
+                <CoverImage item={vol} preferLarge={isActive} className="cover-blur-bg" alt="" />
+                <CoverImage item={vol} preferLarge={isActive} className="cover-whole-fg" />
+                <div className="accordion-scrim" />
+
+                {!isActive && (
+                  <div className="accordion-closed-label">
+                    <span className="accordion-vol-vertical">Vol. {volLabel}</span>
+                  </div>
+                )}
+
+                {isActive && (
+                  <div className="accordion-content">
+                    <div className="accordion-eyebrow">
+                      Vol. {volLabel} · {vol.format.toUpperCase()}
+                    </div>
+                    <h2 className="accordion-title">{vol.title.replace(/^DEMO:\s*/i, '')}</h2>
+                    <div className="accordion-stats">
+                      <span>{vol.pageCount} pages</span>
+                      <span>·</span>
+                      <span>{hasStarted ? `${pct}% read` : 'Not started'}</span>
+                    </div>
+                    <div className="accordion-progress">
+                      <span style={{ width: `${pct}%` }} />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-lilac accordion-read-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenItem(vol);
+                      }}
+                    >
+                      <BookOpen size={15} /> {hasStarted ? 'Continue reading' : 'Start reading'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
           <div className="accordion-single-banner" aria-hidden="true">
             {activeGroup.name.toUpperCase()}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 };

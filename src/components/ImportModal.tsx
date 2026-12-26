@@ -3,6 +3,7 @@ import {
   Cloud,
   FilePlus2,
   FolderOpen,
+  FolderPlus,
   Globe,
   HardDrive,
   Upload,
@@ -10,6 +11,8 @@ import {
 } from 'lucide-react';
 import type { LibraryItem, WatchedFolder } from '../types/library';
 import { detectPlatformCapabilities } from '../core/platform';
+import { saveDirHandle } from '../core/storage';
+import { scanDirectoryHandle } from '../core/freeUpSpace';
 import {
   downloadRemoteEntry,
   fetchOpdsFeed,
@@ -18,14 +21,22 @@ import {
 } from '../core/opdsService';
 import { CloudBrowser } from './CloudBrowser';
 
+export interface ImportQueueEntry {
+  file: File;
+  handle?: FileSystemFileHandle;
+  dirHandleKey?: string;
+  relativePath?: string;
+}
+
 interface ImportModalProps {
   existingItems: LibraryItem[];
   watchedFolders: WatchedFolder[];
   initialTab?: 'local' | 'cloud' | 'remote';
   onStartBatch: (
-    entries: Array<{ file: File; handle?: FileSystemFileHandle }>,
+    entries: ImportQueueEntry[],
     opts: { linkOnly: boolean; asImageFolderName?: string },
   ) => void;
+  onReadOnce: (file: File) => void;
   onItemsAdded: (items: LibraryItem[]) => void;
   onWatchedChanged: (folders: WatchedFolder[]) => void;
   onNotify: (kind: 'info' | 'ok' | 'warn' | 'error', msg: string) => void;
@@ -37,6 +48,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   watchedFolders,
   initialTab = 'local',
   onStartBatch,
+  onReadOnce,
   onItemsAdded,
   onWatchedChanged,
   onNotify,
@@ -44,7 +56,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 }) => {
   const caps = detectPlatformCapabilities();
   const [tab, setTab] = useState<'local' | 'cloud' | 'remote'>(initialTab);
-  const [linkOnly, setLinkOnly] = useState(false);
+  // Default to reading files where they already are whenever the browser allows it
+  const [linkOnly, setLinkOnly] = useState(caps.hasFileSystemAccess);
   const [dragActive, setDragActive] = useState(false);
 
   const [remoteKind, setRemoteKind] = useState<'opds' | 'webdav'>('opds');
@@ -57,14 +70,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const readOnceInputRef = useRef<HTMLInputElement>(null);
 
-  const handleQueueFiles = (
-    entries: Array<{ file: File; handle?: FileSystemFileHandle }>,
-    asImageFolderName?: string,
-  ) => {
+  const handleQueueFiles = (entries: ImportQueueEntry[], asImageFolderName?: string) => {
     if (entries.length === 0) return;
     onStartBatch(entries, { linkOnly, asImageFolderName });
-    // Close immediately so the user can keep using their shelf while books appear!
     onClose();
   };
 
@@ -103,6 +113,88 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         onNotify('error', 'Could not open the file picker.');
       }
     }
+  };
+
+  const handleAddFolder = async () => {
+    if (!caps.hasDirectoryPicker) {
+      folderInputRef.current?.click();
+      return;
+    }
+    try {
+      const picker = (window as Window & {
+        showDirectoryPicker?: (opts?: { mode?: 'read' }) => Promise<FileSystemDirectoryHandle>;
+      }).showDirectoryPicker!;
+      const dirHandle = await picker({ mode: 'read' });
+      const dirKey = `dir-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await saveDirHandle(dirKey, dirHandle.name, dirHandle);
+      const scanned = await scanDirectoryHandle(dirHandle);
+      if (scanned.length === 0) {
+        onNotify('info', 'No supported comics, books, or PDFs were found inside that folder.');
+        return;
+      }
+      handleQueueFiles(
+        scanned.map((s) => ({
+          file: s.file,
+          handle: s.handle,
+          dirHandleKey: dirKey,
+          relativePath: s.relativePath,
+        })),
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        onNotify('error', 'Could not open that folder.');
+      }
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragActive(false);
+    const items = Array.from(e.dataTransfer.items ?? []);
+    const entries: ImportQueueEntry[] = [];
+    let usedHandles = false;
+
+    for (const dtItem of items) {
+      const getHandle = (
+        dtItem as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
+      ).getAsFileSystemHandle;
+      if (linkOnly && typeof getHandle === 'function') {
+        try {
+          const handle = await getHandle.call(dtItem);
+          if (handle?.kind === 'directory') {
+            usedHandles = true;
+            const dirHandle = handle as FileSystemDirectoryHandle;
+            const dirKey = `dir-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            await saveDirHandle(dirKey, dirHandle.name, dirHandle);
+            const scanned = await scanDirectoryHandle(dirHandle);
+            for (const s of scanned) {
+              entries.push({
+                file: s.file,
+                handle: s.handle,
+                dirHandleKey: dirKey,
+                relativePath: s.relativePath,
+              });
+            }
+            continue;
+          }
+          if (handle?.kind === 'file') {
+            usedHandles = true;
+            const fh = handle as FileSystemFileHandle;
+            entries.push({ file: await fh.getFile(), handle: fh });
+            continue;
+          }
+        } catch {
+          // Fall back to DataTransfer.files below
+        }
+      }
+    }
+
+    if (!usedHandles || entries.length === 0) {
+      const dropped = Array.from(e.dataTransfer.files);
+      if (dropped.length > 0) handleQueueFiles(dropped.map((file) => ({ file })));
+      return;
+    }
+    handleQueueFiles(entries);
   };
 
   const handleBrowseRemote = async (urlOverride?: string) => {
@@ -185,7 +277,16 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </div>
 
           {tab === 'local' && (
-            <>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {!caps.hasFileSystemAccess && (
+                <div className="notice-box warn">
+                  <strong>This browser must keep a copy inside Deckle.</strong>
+                  <div style={{ marginTop: 4 }}>
+                    Safari, iPhone, iPad, Firefox, and Android WebView cannot keep a permanent link to files in your folders yet. Use &ldquo;Read once without adding&rdquo; below if you do not want a copy stored.
+                  </div>
+                </div>
+              )}
+
               <div
                 className={`dropzone ${dragActive ? 'active' : ''}`}
                 onDragOver={(e) => {
@@ -193,18 +294,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   setDragActive(true);
                 }}
                 onDragLeave={() => setDragActive(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragActive(false);
-                  const dropped = Array.from(e.dataTransfer.files);
-                  if (dropped.length > 0) handleQueueFiles(dropped.map((file) => ({ file })));
-                }}
+                onDrop={(e) => void handleDrop(e)}
               >
                 <Upload size={28} style={{ color: 'var(--accent)' }} />
                 <div>
-                  <strong>Drop your files here</strong>
+                  <strong>Drop your files or folder here</strong>
                   <div className="muted" style={{ fontSize: '0.84rem', marginTop: 4 }}>
-                    CBZ, CBR, CB7, CBT, PDF, EPUB, TXT, or picture folders. Books appear on your shelf right away while covers finish loading.
+                    CBZ, CBR, CB7, CBT, PDF, EPUB, TXT, or picture folders. Only small covers and details are saved when reading from your folders.
                   </div>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
@@ -217,6 +313,15 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   >
                     <FilePlus2 size={15} /> Pick files
                   </button>
+                  {caps.hasDirectoryPicker && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void handleAddFolder()}
+                    >
+                      <FolderPlus size={15} /> Add a folder
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn"
@@ -224,13 +329,20 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   >
                     <FolderOpen size={15} /> Pick picture folder
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => readOnceInputRef.current?.click()}
+                  >
+                    Read once without adding
+                  </button>
                 </div>
 
                 {caps.hasFileSystemAccess && (
-                  <label className="check-row" style={{ maxWidth: 460, textAlign: 'left', marginTop: 8 }}>
+                  <label className="check-row" style={{ maxWidth: 480, textAlign: 'left', marginTop: 8 }}>
                     <div className="check-row-text">
                       <strong>Read files where they already are</strong>
-                      <span>Does not copy the file into Deckle. Your browser may ask permission again later.</span>
+                      <span>Does not copy your books into Deckle. Saves only the small cover, details, progress, and link.</span>
                     </div>
                     <input
                       type="checkbox"
@@ -252,6 +364,19 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   }}
                 />
                 <input
+                  ref={readOnceInputRef}
+                  type="file"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      onReadOnce(file);
+                      onClose();
+                    }
+                  }}
+                />
+                <input
                   ref={folderInputRef}
                   type="file"
                   multiple
@@ -269,7 +394,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   }}
                 />
               </div>
-            </>
+            </div>
           )}
 
           {tab === 'cloud' && (

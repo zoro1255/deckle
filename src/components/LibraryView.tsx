@@ -217,9 +217,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const currentBookEntry = useMemo(() => {
     if (continueItems.length > 0) return continueItems[0];
     if (items.length === 0) return null;
-    const latest = [...items].sort((a, b) => b.addedAt - a.addedAt)[0];
-    return { item: latest, prog: progressMap.get(latest.progressKey) };
+    const firstSorted = sortLibraryItems(items)[0];
+    return { item: firstSorted, prog: progressMap.get(firstSorted.progressKey) };
   }, [continueItems, items, progressMap]);
+
+  const searchJumpBookId = useMemo(() => {
+    if (!search.trim() || filteredItems.length === 0) return null;
+    return filteredItems[0].id;
+  }, [search, filteredItems]);
+
+  const shelfBaseItems = useMemo(() => {
+    if (!search.trim() || !effective3DActive) return filteredItems;
+    // Keep the full active shelf in 3D when searching so Search jumps cleanly to the book's shelf page!
+    return sortLibraryItems(
+      items.filter((it) => {
+        if (activeTab.startsWith('col:')) {
+          return it.collectionIds.includes(activeTab.slice(4));
+        }
+        if (activeTab === 'needs_review') return it.section === 'needs_review';
+        return true;
+      }),
+    );
+  }, [search, effective3DActive, filteredItems, items, activeTab]);
 
   return (
     <>
@@ -615,9 +634,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             ) : effective3DActive ? (
               <Bookshelf3D
-                items={filteredItems}
+                items={shelfBaseItems}
                 shelves={orderedShelves}
                 activeShelfId={activeShelfIdForView}
+                jumpToBookId={searchJumpBookId}
                 progressMap={progressMap}
                 shelfStyle={settings.shelfStyle}
                 spineStyle={settings.spineStyle}

@@ -889,29 +889,30 @@
   border: 1px solid var(--border);
 }
 
-/* 3D Parallax Hero (inspired by parallax.png.png) */
+/* Shorter editorial top banner so the 3D oak shelf shows immediately above the fold */
 .parallax-hero {
   display: grid;
-  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
-  gap: 28px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
   align-items: center;
-  padding: 20px 0 28px;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 18px;
+  border: 1px solid var(--border);
+  background: var(--deckle-blue);
   overflow: hidden;
 }
 
 .parallax-side {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
   min-width: 0;
 }
 
 .parallax-kicker {
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--deckle-oak);
+  color: var(--deckle-lilac);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -919,41 +920,47 @@
 .parallax-side-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(2rem, 4vw, 3.1rem);
+  font-size: clamp(1.5rem, 3.1vw, 2.3rem);
   font-weight: 400;
-  line-height: 0.98;
+  line-height: 1.02;
   letter-spacing: 0.01em;
-  color: var(--text);
+  color: var(--deckle-paper);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .parallax-side-sub {
   margin: 0;
-  font-size: 0.92rem;
-  color: var(--text-muted);
+  font-size: 0.84rem;
+  color: rgba(237, 233, 221, 0.78);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .parallax-cta-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .parallax-tilt-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--border-strong);
+  min-height: 34px;
+  padding: 0 11px;
+  border: 1px solid rgba(237, 233, 221, 0.32);
   background: transparent;
-  color: var(--text);
-  font-size: 0.82rem;
+  color: var(--deckle-paper);
+  font-size: 0.8rem;
 }
 
 .parallax-tilt-btn.active {
-  background: var(--deckle-blue);
+  background: rgba(199, 169, 242, 0.16);
   border-color: var(--deckle-lilac);
   color: var(--deckle-paper);
 }
@@ -965,48 +972,23 @@
 
 .parallax-stage {
   position: relative;
-  min-height: 320px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--deckle-blue);
-  border: 1px solid var(--border);
-  overflow: hidden;
-  padding: 24px;
-}
-
-.parallax-bg-title {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 12px 12px 0;
-  font-family: var(--font-display);
-  font-size: clamp(2.6rem, 9.5vw, 8.2rem);
-  line-height: 0.9;
-  color: var(--deckle-lilac);
-  opacity: 0.92;
-  text-align: center;
-  pointer-events: none;
-  user-select: none;
-  word-break: break-word;
-  overflow: hidden;
-  transition: transform 0.14s ease-out;
+  padding: 4px;
 }
 
 .parallax-cover-frame {
   position: relative;
-  z-index: 2;
-  width: min(210px, 52%);
-  aspect-ratio: 2 / 3;
+  width: 88px;
+  height: 132px;
   border: 2px solid var(--deckle-paper);
   padding: 0;
-  margin-top: 34px;
   background: var(--deckle-green);
   overflow: hidden;
-  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.44);
   transition: transform 0.14s ease-out;
+  cursor: pointer;
 }
 
 .parallax-cover-img {
@@ -1094,6 +1076,54 @@
   flex: 5;
 }
 
+/* Whole cover layered over a blurred copy (zero ugly cropping/stretching!) */
+.cover-blur-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(18px) brightness(0.5);
+  transform: scale(1.14);
+  pointer-events: none;
+}
+
+.cover-whole-fg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+/* One-volume series gets a clean, simple card */
+.series-single-card {
+  display: grid;
+  grid-template-columns: minmax(180px, 280px) minmax(0, 1fr);
+  gap: 24px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  padding: 20px;
+  align-items: center;
+}
+
+.series-single-cover-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--deckle-blue);
+}
+
+.series-single-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
 .accordion-bg {
   position: absolute;
   inset: 0;
@@ -1108,9 +1138,9 @@
   inset: 0;
   background: linear-gradient(
     to bottom,
-    rgba(16, 38, 29, 0.84) 0%,
-    rgba(16, 38, 29, 0.25) 48%,
-    rgba(16, 38, 29, 0.78) 100%
+    rgba(16, 38, 29, 0.80) 0%,
+    rgba(16, 38, 29, 0.14) 44%,
+    rgba(16, 38, 29, 0.84) 100%
   );
   pointer-events: none;
 }
@@ -1204,15 +1234,18 @@
 
 .accordion-single-banner {
   position: absolute;
-  left: 22px;
-  right: 22px;
-  bottom: -10px;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  z-index: 4;
   font-family: var(--font-display);
-  font-size: clamp(3.6rem, 9vw, 8.2rem);
-  line-height: 0.86;
+  font-size: clamp(2.4rem, 7.2vw, 6.4rem);
+  line-height: 0.92;
   color: var(--deckle-paper);
+  text-shadow: 0 3px 18px rgba(0, 0, 0, 0.65);
   pointer-events: none;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1289,19 +1322,42 @@
     font-size: 0.8rem;
   }
   .parallax-hero {
-    grid-template-columns: 1fr;
-    gap: 16px;
-    padding: 14px 0 20px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+    padding: 10px 12px;
+  }
+  .parallax-cover-frame {
+    width: 66px;
+    height: 99px;
   }
   .parallax-stage {
-    min-height: 240px;
+    padding: 0;
+  }
+  .series-single-card {
+    grid-template-columns: 1fr;
+    gap: 14px;
+    padding: 14px;
+  }
+  .series-single-cover-box {
+    max-width: 240px;
+    margin: 0 auto;
+  }
+  .shelf3d-hint-text {
+    display: none;
+  }
+  .shelf3d-pill {
+    white-space: nowrap;
   }
   .accordion-single-banner {
-    left: 14px;
-    right: 14px;
-    bottom: 8px;
-    font-size: clamp(2rem, 9vw, 3.2rem);
-    white-space: normal;
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    padding: 8px 12px;
+    background: var(--deckle-blue);
+    border-top: 1px solid rgba(237, 233, 221, 0.25);
+    font-size: clamp(1.35rem, 6vw, 2.2rem);
+    white-space: nowrap;
   }
   .empty-editorial {
     grid-template-columns: 1fr;

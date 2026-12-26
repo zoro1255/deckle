@@ -1,6 +1,43 @@
 /// <reference types="vite/client" />
 /// <reference types="vite-plugin-pwa/client" />
 
+declare const __HAS_CUSTOM_BOOKCASE_GLB__: boolean;
+
+declare module 'n8ao' {
+  import type * as THREE from 'three';
+  import type { Pass } from 'postprocessing';
+
+  export interface N8AOConfiguration {
+    aoSamples: number;
+    aoRadius: number;
+    aoTones: number;
+    denoiseSamples: number;
+    denoiseRadius: number;
+    distanceFalloff: number;
+    intensity: number;
+    denoiseIterations: number;
+    renderMode: 0 | 1 | 2 | 3 | 4;
+    color: THREE.Color;
+    gammaCorrection: boolean;
+    screenSpaceRadius: boolean;
+    halfRes: boolean;
+    depthAwareUpsampling: boolean;
+    colorMultiply: boolean;
+    transparencyAware: boolean;
+    accumulate: boolean;
+    neuralDenoise: boolean;
+    depthMips: boolean;
+  }
+
+  export class N8AOPostPass extends Pass {
+    configuration: N8AOConfiguration;
+    autosetGamma: boolean;
+    constructor(scene: THREE.Scene, camera: THREE.Camera, width?: number, height?: number);
+    setSize(width: number, height: number): void;
+    dispose(): void;
+  }
+}
+
 declare module 'libarchive-wasm' {
   export interface LibarchiveModule {
     _free: (ptr: number) => void;

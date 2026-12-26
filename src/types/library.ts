@@ -18,7 +18,7 @@ export type ComicFitMode = 'fit-screen' | 'fit-width' | 'fit-height' | 'original
 export type ComicViewMode = 'single' | 'double' | 'auto-double' | 'webtoon';
 export type PageBarPosition = 'top' | 'bottom' | 'left' | 'right' | 'hidden';
 
-export type SourceKind = 'local' | 'cloud' | 'demo' | 'linked-handle';
+export type SourceKind = 'local' | 'cloud' | 'demo' | 'linked-handle' | 'ephemeral';
 export type OfflineState = 'available-offline' | 'cloud-only' | 'downloading' | 'error';
 
 export type ShelfStyle = 'wood' | 'metal' | 'minimal';
@@ -145,10 +145,13 @@ export interface LibraryItem {
 
   sourceKind: SourceKind;
   offlineState: OfflineState;
-  blobStorage?: 'opfs' | 'idb' | 'none' | 'fs-handle';
+  blobStorage?: 'opfs' | 'idb' | 'none' | 'fs-handle' | 'dir-handle';
   blobKey?: string;
   /** Optional FileSystemFileHandle stored in IndexedDB when user picked "link only". */
   fsHandleKey?: string;
+  /** Optional FileSystemDirectoryHandle key + relative path for zero-copy folder linking. */
+  dirHandleKey?: string;
+  relativePath?: string;
   cloudRef?: CloudItemRef;
   /** For loose image folders/multi-select imports, ordered blob keys. */
   imageBlobKeys?: string[];

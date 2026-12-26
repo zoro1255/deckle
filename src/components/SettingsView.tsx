@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Trash2, Upload, X } from 'lucide-react';
+import { Download, FolderSearch, Trash2, Upload, X } from 'lucide-react';
 import type {
   AppSettings,
   ComicFitMode,
@@ -27,6 +27,7 @@ import { detectPlatformCapabilities, getDeviceStorageNotice } from '../core/plat
 import { getCloudProviders } from '../cloud/CloudProvider';
 import { removeOfflineCloudCopy } from '../cloud/cloudSync';
 import { checkUpscalerDeviceSupport } from '../core/pageUpscaler';
+import { freeUpSpaceFromFolder } from '../core/freeUpSpace';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -34,6 +35,7 @@ interface SettingsViewProps {
   stats: ReadingStats;
   items: LibraryItem[];
   onUpdateSettings: (next: AppSettings) => void;
+  onItemsUpdated?: (updated: LibraryItem[]) => void;
   onBackupRestored: () => Promise<void>;
   onCloudUnlinked: (accountId: string, wiped: boolean) => Promise<void>;
   onNotify: (kind: 'info' | 'ok' | 'warn' | 'error', msg: string) => void;
@@ -55,6 +57,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   stats,
   items,
   onUpdateSettings,
+  onItemsUpdated,
   onBackupRestored,
   onCloudUnlinked,
   onNotify,
@@ -67,11 +70,90 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(null);
   const [cloudTick, setCloudTick] = useState(0);
   const [wipeOnUnlink, setWipeOnUnlink] = useState(true);
+  const [freeingSpace, setFreeingSpace] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Accessibility: Esc closes, focus trap keeps keyboard inside dialog, focus restores on close
+  useEffect(() => {
+    const prevFocus = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      prevFocus?.focus?.();
+    };
+  }, [onClose]);
 
   useEffect(() => {
     void getStorageStatus(items).then(setStorageStatus);
   }, [items]);
+
+  const handleFreeUpSpace = async () => {
+    if (!caps.hasDirectoryPicker) {
+      onNotify('warn', 'Your browser does not support picking a folder to keep linked.');
+      return;
+    }
+    try {
+      const picker = (window as Window & {
+        showDirectoryPicker?: (opts?: { mode?: 'read' }) => Promise<FileSystemDirectoryHandle>;
+      }).showDirectoryPicker!;
+      const dirHandle = await picker({ mode: 'read' });
+      setFreeingSpace('Matching copied books with your folder…');
+      const report = await freeUpSpaceFromFolder(items, dirHandle, (label) =>
+        setFreeingSpace(label),
+      );
+      setFreeingSpace(null);
+      if (report.updatedItems.length > 0) {
+        onItemsUpdated?.(report.updatedItems);
+      }
+      setStorageStatus(await getStorageStatus(items));
+      if (report.freedCount > 0) {
+        onNotify(
+          'ok',
+          `Freed ${formatBytes(report.freedBytes)} by linking ${report.freedCount} book(s) to your folder. Your original files were never changed.`,
+        );
+      } else {
+        onNotify(
+          'info',
+          'No matching original files were found in that folder, so no Deckle copies were removed.',
+        );
+      }
+    } catch (err) {
+      setFreeingSpace(null);
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        onNotify('error', 'Could not check that folder.');
+      }
+    }
+  };
 
   const handleExportBackup = async () => {
     try {
@@ -104,10 +186,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Settings">
+      <div
+        ref={dialogRef}
+        className="modal-panel wide"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+      >
         <div className="modal-header">
           <h2>Settings</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+          <button ref={closeBtnRef} type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={18} />
           </button>
         </div>
@@ -575,6 +664,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="stat-label">Space used</div>
               </div>
               <div className="stat-card">
+                <div className="stat-val">{storageStatus ? formatBytes(storageStatus.copiedLocalBytes) : '—'}</div>
+                <div className="stat-label">Copied books ({storageStatus?.copiedLocalCount ?? 0})</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-val">{storageStatus?.linkedLocalCount ?? 0}</div>
+                <div className="stat-label">Linked in place</div>
+              </div>
+              <div className="stat-card">
                 <div className="stat-val">{storageStatus ? formatBytes(storageStatus.offlineCloudBytes) : '—'}</div>
                 <div className="stat-label">Online books saved here</div>
               </div>
@@ -583,6 +680,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="stat-label">Kept saved on device</div>
               </div>
             </div>
+
+            {caps.hasDirectoryPicker && (storageStatus?.copiedLocalCount ?? 0) > 0 && (
+              <div className="notice-box" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>
+                  {freeingSpace || 'Already have these books in a folder? Deckle matches by size and content, checks the original reads cleanly, and removes only its own copy.'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={Boolean(freeingSpace)}
+                  onClick={() => void handleFreeUpSpace()}
+                >
+                  <FolderSearch size={15} /> Free up space
+                </button>
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               {caps.hasStoragePersist && !storageStatus?.persisted && (

@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { APP_CONFIG } from '../config/appConfig';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -106,7 +107,10 @@ export async function inspectPdfBlob(blob: Blob): Promise<PdfInspectionResult> {
 
     let coverBlob: Blob | undefined;
     if (typeof document !== 'undefined') {
-      const scale = Math.min(360 / Math.max(1, vp.width), 540 / Math.max(1, vp.height));
+      const scale = Math.min(
+        APP_CONFIG.thumbnailMaxWidth / Math.max(1, vp.width),
+        APP_CONFIG.thumbnailMaxHeight / Math.max(1, vp.height),
+      );
       const cvp = page.getViewport({ scale: Math.max(0.2, scale) });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(cvp.width));

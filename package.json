@@ -1,7 +1,7 @@
 {
   "name": "deckle",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Offline-first comic, manga, book, and document reader",
   "scripts": {
@@ -28,10 +28,12 @@
     "libarchive-wasm": "1.2.0",
     "lucide-react": "1.94.0",
     "modern-tar": "0.8.7",
+    "n8ao": "2.1.2",
     "pdfjs-dist": "6.5.438",
+    "postprocessing": "6.39.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "three": "0.188.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@capacitor/cli": "9.2.1",

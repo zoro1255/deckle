@@ -1,10 +1,19 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 import { cloudflare } from "@cloudflare/vite-plugin";
 
+const hasCustomBookcaseGlb = fs.existsSync(
+  path.resolve(process.cwd(), 'public/models/reader-bookshelf.glb'),
+);
+
 export default defineConfig({
+  define: {
+    __HAS_CUSTOM_BOOKCASE_GLB__: JSON.stringify(hasCustomBookcaseGlb),
+  },
   plugins: [react(), VitePWA({
     registerType: 'autoUpdate',
     includeAssets: ['icons/favicon.svg', 'icons/apple-touch-icon.png'],

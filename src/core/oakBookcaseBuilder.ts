@@ -27,6 +27,8 @@ export interface BuiltBookcase {
 }
 
 export const CUSTOM_BOOKCASE_GLB_URL = '/models/reader-bookshelf.glb';
+const HAS_CUSTOM_BOOKCASE_GLB =
+  typeof __HAS_CUSTOM_BOOKCASE_GLB__ !== 'undefined' && __HAS_CUSTOM_BOOKCASE_GLB__;
 
 /**
  * Exact shared oak bookcase proportions inspired by the uploaded 3x2 warm oak reference:
@@ -109,7 +111,11 @@ export function getMeasuredOakCompartments(): CompartmentSpec[] {
  * Generates crisp warm light oak PBR textures (diffuse, roughness, subtle bump) with
  * vertical plank seams and gentle baked ambient-occlusion shading at joints.
  */
-function createOakTextures(tracker: DisposableTracker, verticalPlanks: boolean) {
+function createOakTextures(
+  tracker: DisposableTracker,
+  verticalPlanks: boolean,
+  maxAnisotropy: number,
+) {
   const size = 512;
   const diffCanvas = document.createElement('canvas');
   diffCanvas.width = size;
@@ -238,15 +244,17 @@ function createOakTextures(tracker: DisposableTracker, verticalPlanks: boolean) 
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = 4;
+  map.anisotropy = maxAnisotropy;
 
   const roughnessMap = tracker.track(new THREE.CanvasTexture(roughCanvas));
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAnisotropy;
 
   const bumpMap = tracker.track(new THREE.CanvasTexture(bumpCanvas));
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAnisotropy;
 
   return { map, roughnessMap, bumpMap };
 }
@@ -270,12 +278,15 @@ function createCornerAoTexture(tracker: DisposableTracker): THREE.CanvasTexture 
   return tex;
 }
 
-export function buildProceduralOakBookcase(tracker: DisposableTracker): BuiltBookcase {
+export function buildProceduralOakBookcase(
+  tracker: DisposableTracker,
+  maxAnisotropy = 4,
+): BuiltBookcase {
   const root = new THREE.Group();
   root.name = 'deckle-oak-bookcase';
 
-  const frameMaps = createOakTextures(tracker, false);
-  const backMaps = createOakTextures(tracker, true);
+  const frameMaps = createOakTextures(tracker, false, maxAnisotropy);
+  const backMaps = createOakTextures(tracker, true, maxAnisotropy);
   const aoTex = createCornerAoTexture(tracker);
 
   const frameMat = tracker.track(
@@ -399,7 +410,7 @@ export function buildProceduralOakBookcase(tracker: DisposableTracker): BuiltBoo
     backMat,
   );
 
-  // Baked static contact AO strips along top inner rear edge of each compartment (zero runtime cost!)
+  // Baked static contact AO strips along top inner rear edge AND bottom shelf lip of each compartment
   const aoMat = tracker.track(
     new THREE.MeshBasicMaterial({
       map: aoTex,
@@ -411,11 +422,38 @@ export function buildProceduralOakBookcase(tracker: DisposableTracker): BuiltBoo
   );
   for (const c of comps) {
     const cw = c.maxX - c.minX;
-    const stripGeo = tracker.track(new THREE.PlaneGeometry(cw, 0.09));
+    const stripGeo = tracker.track(new THREE.PlaneGeometry(cw, 0.095));
     const strip = new THREE.Mesh(stripGeo, aoMat);
-    strip.position.set((c.minX + c.maxX) / 2, c.floorY + c.innerHeight - 0.045, c.backZ + 0.002);
+    strip.position.set((c.minX + c.maxX) / 2, c.floorY + c.innerHeight - 0.047, c.backZ + 0.002);
     root.add(strip);
+
+    // Subtle horizontal AO shadow on the oak plank along the back wall crease
+    const floorStripGeo = tracker.track(new THREE.PlaneGeometry(cw, 0.08));
+    const floorStrip = new THREE.Mesh(floorStripGeo, aoMat);
+    floorStrip.rotation.x = -Math.PI / 2;
+    floorStrip.position.set((c.minX + c.maxX) / 2, c.floorY + 0.0012, c.backZ + 0.04);
+    root.add(floorStrip);
   }
+
+  // Soft floor contact shadow directly beneath the bookcase plinth
+  const baseAoCanvas = document.createElement('canvas');
+  baseAoCanvas.width = 256;
+  baseAoCanvas.height = 128;
+  const bCtx = baseAoCanvas.getContext('2d')!;
+  const bGrad = bCtx.createRadialGradient(128, 64, 18, 128, 64, 124);
+  bGrad.addColorStop(0, 'rgba(20, 14, 8, 0.52)');
+  bGrad.addColorStop(0.65, 'rgba(20, 14, 8, 0.24)');
+  bGrad.addColorStop(1, 'rgba(20, 14, 8, 0)');
+  bCtx.fillStyle = bGrad;
+  bCtx.fillRect(0, 0, 256, 128);
+  const baseAoTex = tracker.track(new THREE.CanvasTexture(baseAoCanvas));
+  const baseAoMesh = new THREE.Mesh(
+    tracker.track(new THREE.PlaneGeometry(OAK_CASE_WIDTH + 0.34, OAK_CASE_DEPTH + 0.34)),
+    tracker.track(new THREE.MeshBasicMaterial({ map: baseAoTex, transparent: true, depthWrite: false })),
+  );
+  baseAoMesh.rotation.x = -Math.PI / 2;
+  baseAoMesh.position.set(0, 0.0025, 0.02);
+  root.add(baseAoMesh);
 
   return {
     root,
@@ -429,57 +467,54 @@ export function buildProceduralOakBookcase(tracker: DisposableTracker): BuiltBoo
 }
 
 /**
- * Loads `public/models/reader-bookshelf.glb` if it actually exists (checking content-type first
- * so SPA fallback HTML never causes console errors), otherwise returns the matching low-poly oak bookcase.
+ * Loads `public/models/reader-bookshelf.glb` ONLY when compiled into `public/models/`.
+ * Avoids any failed network request when the custom GLB file is absent.
  */
 export async function loadOrBuildReaderBookcase(
   tracker: DisposableTracker,
+  maxAnisotropy = 4,
 ): Promise<BuiltBookcase> {
-  try {
-    const head = await fetch(CUSTOM_BOOKCASE_GLB_URL, { method: 'HEAD' });
-    const ct = head.headers.get('content-type') || '';
-    if (head.ok && !ct.includes('text/html')) {
-      const loader = new GLTFLoader();
-      const gltf = await loader.loadAsync(CUSTOM_BOOKCASE_GLB_URL);
-      const root = gltf.scene;
-      root.name = 'reader-bookshelf-custom';
-      const box = new THREE.Box3().setFromObject(root);
-      const size = new THREE.Vector3();
-      const center = new THREE.Vector3();
-      box.getSize(size);
-      box.getCenter(center);
-
-      // Normalize height to OAK_CASE_HEIGHT and rest bottom flush at y = 0
-      const scale = OAK_CASE_HEIGHT / Math.max(0.01, size.y);
-      root.scale.setScalar(scale);
-      root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
-
-      const woodMeshes: THREE.Mesh[] = [];
-      root.traverse((n) => {
-        if (n instanceof THREE.Mesh) {
-          n.castShadow = true;
-          n.receiveShadow = true;
-          woodMeshes.push(n);
-        }
-      });
-
-      const finalBox = new THREE.Box3().setFromObject(root);
-      const finalSize = new THREE.Vector3();
-      finalBox.getSize(finalSize);
-
-      return {
-        root,
-        width: finalSize.x,
-        height: finalSize.y,
-        depth: finalSize.z,
-        compartments: getMeasuredOakCompartments(),
-        woodMeshes,
-        usedCustomGlb: true,
-      };
-    }
-  } catch {
-    // Missing custom GLB — fall through cleanly to matching procedural oak bookcase
+  if (!HAS_CUSTOM_BOOKCASE_GLB) {
+    return buildProceduralOakBookcase(tracker, maxAnisotropy);
   }
+  try {
+    const loader = new GLTFLoader();
+    const gltf = await loader.loadAsync(CUSTOM_BOOKCASE_GLB_URL);
+    const root = gltf.scene;
+    root.name = 'reader-bookshelf-custom';
+    const box = new THREE.Box3().setFromObject(root);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
 
-  return buildProceduralOakBookcase(tracker);
+    const scale = OAK_CASE_HEIGHT / Math.max(0.01, size.y);
+    root.scale.setScalar(scale);
+    root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+
+    const woodMeshes: THREE.Mesh[] = [];
+    root.traverse((n) => {
+      if (n instanceof THREE.Mesh) {
+        n.castShadow = true;
+        n.receiveShadow = true;
+        woodMeshes.push(n);
+      }
+    });
+
+    const finalBox = new THREE.Box3().setFromObject(root);
+    const finalSize = new THREE.Vector3();
+    finalBox.getSize(finalSize);
+
+    return {
+      root,
+      width: finalSize.x,
+      height: finalSize.y,
+      depth: finalSize.z,
+      compartments: getMeasuredOakCompartments(),
+      woodMeshes,
+      usedCustomGlb: true,
+    };
+  } catch {
+    return buildProceduralOakBookcase(tracker, maxAnisotropy);
+  }
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { readFileBlob } from '../core/storage';
+import { acquireLargeCoverUrl, releaseLargeCoverUrl } from '../core/coverCache';
 import type { LibraryItem } from '../types/library';
 
 const urlCache = new Map<string, { url: string; refs: number; revokeTimer?: number }>();
@@ -40,7 +41,8 @@ export const CoverImage: React.FC<{
   item: LibraryItem;
   className?: string;
   alt?: string;
-}> = ({ item, className, alt }) => {
+  preferLarge?: boolean;
+}> = ({ item, className, alt, preferLarge = false }) => {
   const [src, setSrc] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,7 +67,33 @@ export const CoverImage: React.FC<{
     };
   }, [item.coverBlobKey]);
 
-  if (!src) {
+  const [largeSrc, setLargeSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!preferLarge || item.isDemo) {
+      setLargeSrc(null);
+      return;
+    }
+    let cancelled = false;
+    let acquired = false;
+    void acquireLargeCoverUrl(item).then((url) => {
+      if (cancelled) {
+        if (url) releaseLargeCoverUrl(item);
+        return;
+      }
+      if (url) {
+        acquired = true;
+        setLargeSrc(url);
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (acquired) releaseLargeCoverUrl(item);
+    };
+  }, [preferLarge, item]);
+
+  const displaySrc = largeSrc || src;
+
+  if (!displaySrc) {
     return (
       <div
         className={className}
@@ -91,7 +119,7 @@ export const CoverImage: React.FC<{
 
   return (
     <img
-      src={src}
+      src={displaySrc}
       alt={alt ?? item.title}
       className={className}
       decoding="async"

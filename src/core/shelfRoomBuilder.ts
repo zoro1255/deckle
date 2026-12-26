@@ -6,6 +6,12 @@ import {
   type PosterSlotId,
 } from './studyPosters';
 
+export const ROOM_LEFT_WALL_X = -4.95;
+export const ROOM_RIGHT_WALL_X = 4.95;
+export const ROOM_BACK_WALL_Z = -0.22;
+export const ROOM_FRONT_MAX_Z = 5.4;
+export const ROOM_CEILING_Y = 3.35;
+
 export interface DisposableTracker {
   track<T extends { dispose: () => void }>(item: T): T;
   disposeAll(): void;
@@ -99,12 +105,12 @@ export function createLoftEnvironmentMap(
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(profile.phase === 'night' ? '#1c2432' : '#cfd5da');
+  envScene.background = new THREE.Color(profile.phase === 'night' ? '#1c2432' : '#c7baa8');
 
-  // Ceiling skylight bounce
-  const ceilGeo = new THREE.PlaneGeometry(10, 10);
+  // Ceiling skylight bounce (warmer ivory)
+  const ceilGeo = new THREE.PlaneGeometry(11, 11);
   const ceilMat = new THREE.MeshBasicMaterial({
-    color: profile.phase === 'night' ? '#2c394f' : '#f2f5f7',
+    color: profile.phase === 'night' ? '#2c394f' : '#e8dfd2',
   });
   const ceil = new THREE.Mesh(ceilGeo, ceilMat);
   ceil.position.set(0, 4, 0);
@@ -114,7 +120,7 @@ export function createLoftEnvironmentMap(
   // Bright left arched window panels
   const winGeo = new THREE.PlaneGeometry(4, 5);
   const winMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(profile.skyBottom).multiplyScalar(profile.phase === 'night' ? 0.9 : 2.1),
+    color: new THREE.Color(profile.skyBottom).multiplyScalar(profile.phase === 'night' ? 0.9 : 2.35),
   });
   const win = new THREE.Mesh(winGeo, winMat);
   win.position.set(-4.5, 1.5, 0.5);
@@ -122,8 +128,8 @@ export function createLoftEnvironmentMap(
   envScene.add(win);
 
   // Warm oak & floor bounce below
-  const floorGeo = new THREE.PlaneGeometry(10, 10);
-  const floorMat = new THREE.MeshBasicMaterial({ color: '#5c4632' });
+  const floorGeo = new THREE.PlaneGeometry(11, 11);
+  const floorMat = new THREE.MeshBasicMaterial({ color: '#543c28' });
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.position.set(0, -3, 0);
   floor.rotation.x = -Math.PI / 2;
@@ -131,7 +137,7 @@ export function createLoftEnvironmentMap(
 
   // Warm lamp accent reflection on right
   const lampGeo = new THREE.SphereGeometry(0.6, 8, 8);
-  const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffda9e').multiplyScalar(1.8) });
+  const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd38b').multiplyScalar(2.0) });
   const lamp = new THREE.Mesh(lampGeo, lampMat);
   lamp.position.set(4, 0.8, 1.8);
   envScene.add(lamp);
@@ -146,19 +152,19 @@ export function createLoftEnvironmentMap(
   return tracker.track(rt.texture);
 }
 
-/** Pale cool-white/blue-grey Scandinavian plaster wall texture. */
-function createLoftWallTexture(tracker: DisposableTracker) {
+/** Warm aged limewash plaster wall texture (warmer, richer contrast than cool white). */
+function createLoftWallTexture(tracker: DisposableTracker, maxAnisotropy: number) {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#dde2e6';
+  ctx.fillStyle = '#c8baa6';
   ctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i < 820; i++) {
     const x = (i * 97) % 512;
     const y = (i * 151) % 512;
-    const r = 10 + (i % 34);
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(130,145,160,0.035)';
+    const r = 10 + (i % 38);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(248, 238, 222, 0.048)' : 'rgba(98, 82, 62, 0.048)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -167,12 +173,13 @@ function createLoftWallTexture(tracker: DisposableTracker) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3.2, 2.0);
+  tex.repeat.set(3.4, 2.0);
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
 /** Worn dark mottled herringbone wood floor matching the uploaded loft reference. */
-function createHerringboneFloorTextures(tracker: DisposableTracker) {
+function createHerringboneFloorTextures(tracker: DisposableTracker, maxAnisotropy: number) {
   const size = 512;
   const diff = document.createElement('canvas');
   diff.width = size;
@@ -229,12 +236,13 @@ function createHerringboneFloorTextures(tracker: DisposableTracker) {
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(5, 4);
-  map.anisotropy = 4;
+  map.anisotropy = maxAnisotropy;
 
   const roughnessMap = tracker.track(new THREE.CanvasTexture(rough));
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.repeat.set(5, 4);
+  roughnessMap.anisotropy = maxAnisotropy;
 
   return { map, roughnessMap };
 }
@@ -286,8 +294,45 @@ function createSkyTexture(tracker: DisposableTracker, profile: DaylightProfile) 
   return tex;
 }
 
+/** Soft volumetric shaft gradient for window light beams. */
+function createBeamTexture(tracker: DisposableTracker): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const gradY = ctx.createLinearGradient(0, 0, 0, 256);
+  gradY.addColorStop(0, 'rgba(255, 238, 204, 0.36)');
+  gradY.addColorStop(0.55, 'rgba(255, 226, 180, 0.14)');
+  gradY.addColorStop(1, 'rgba(255, 226, 180, 0)');
+  ctx.fillStyle = gradY;
+  ctx.fillRect(0, 0, 128, 256);
+  ctx.globalCompositeOperation = 'destination-in';
+  const gradX = ctx.createLinearGradient(0, 0, 128, 0);
+  gradX.addColorStop(0, 'rgba(0,0,0,0)');
+  gradX.addColorStop(0.28, 'rgba(0,0,0,1)');
+  gradX.addColorStop(0.72, 'rgba(0,0,0,1)');
+  gradX.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradX;
+  ctx.fillRect(0, 0, 128, 256);
+  return tracker.track(new THREE.CanvasTexture(c));
+}
+
+function createDustSpriteTexture(tracker: DisposableTracker): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 32;
+  c.height = 32;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
+  g.addColorStop(0, 'rgba(255, 244, 214, 0.95)');
+  g.addColorStop(0.5, 'rgba(255, 234, 190, 0.32)');
+  g.addColorStop(1, 'rgba(255, 234, 190, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 32, 32);
+  return tracker.track(new THREE.CanvasTexture(c));
+}
+
 /** Woven bottle-green & paper editorial rug matching Deckle's palette. */
-function createRugTexture(tracker: DisposableTracker) {
+function createRugTexture(tracker: DisposableTracker, maxAnisotropy: number) {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 320;
@@ -300,7 +345,6 @@ function createRugTexture(tracker: DisposableTracker) {
   ctx.strokeStyle = '#b7804a';
   ctx.lineWidth = 4;
   ctx.strokeRect(36, 36, 440, 248);
-  // Subtle geometric diamond weave
   ctx.strokeStyle = 'rgba(237, 233, 221, 0.14)';
   ctx.lineWidth = 2;
   for (let x = 64; x < 460; x += 64) {
@@ -314,10 +358,11 @@ function createRugTexture(tracker: DisposableTracker) {
   }
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
-function createChessboardTexture(tracker: DisposableTracker) {
+function createChessboardTexture(tracker: DisposableTracker, maxAnisotropy: number) {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
@@ -331,10 +376,11 @@ function createChessboardTexture(tracker: DisposableTracker) {
   }
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
-function createGlobeTexture(tracker: DisposableTracker) {
+function createGlobeTexture(tracker: DisposableTracker, maxAnisotropy: number) {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 128;
@@ -355,6 +401,7 @@ function createGlobeTexture(tracker: DisposableTracker) {
   }
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
@@ -377,38 +424,42 @@ export interface ReadingRoomHandles {
   lampToggleHit: THREE.Mesh;
   lampLight: THREE.PointLight;
   windowLight: THREE.DirectionalLight;
+  windowGlowMesh: THREE.Mesh;
   posterHits: THREE.Mesh[];
   setPosterTexture: (slotId: PosterSlotId, tex: THREE.Texture | null) => void;
   setLampOn: (on: boolean) => void;
   isLampOn: () => boolean;
   setWideDecorVisible: (visible: boolean) => void;
+  setBookcaseSpan: (spanWidth: number) => void;
   setQualityTier: (tier: EffectiveQuality) => void;
   animateOrrery: (dt: number) => void;
+  animateDust: (dt: number) => void;
   profile: DaylightProfile;
 }
 
 export function buildReadingRoom(
   scene: THREE.Scene,
   tracker: DisposableTracker,
+  maxAnisotropy = 4,
 ): ReadingRoomHandles {
   const profile = getDaylightProfile();
   const root = new THREE.Group();
   root.name = 'deckle-loft-study';
 
-  const wallTex = createLoftWallTexture(tracker);
-  const wallMat = tracker.track(new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.92 }));
-  const trimMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#edf0f2', roughness: 0.7 }));
-  const beamMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#eef1f3', roughness: 0.78 }));
-  const ductMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#b4bcc2', metalness: 0.74, roughness: 0.34 }));
-  const brassMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#b88f4c', metalness: 0.85, roughness: 0.28 }));
-  const oakDeskMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#a87645', roughness: 0.65 }));
-  const leatherMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#6b3e26', roughness: 0.62, metalness: 0.08 }));
-  const floorMaps = createHerringboneFloorTextures(tracker);
+  const wallTex = createLoftWallTexture(tracker, maxAnisotropy);
+  const wallMat = tracker.track(new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.94 }));
+  const trimMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#e2d9c9', roughness: 0.72 }));
+  const beamMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#e4dac9', roughness: 0.80 }));
+  const ductMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#a6aeb3', metalness: 0.76, roughness: 0.34 }));
+  const brassMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#be9147', metalness: 0.86, roughness: 0.26 }));
+  const oakDeskMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#9f6c3c', roughness: 0.65 }));
+  const leatherMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#61351f', roughness: 0.58, metalness: 0.08 }));
+  const floorMaps = createHerringboneFloorTextures(tracker, maxAnisotropy);
   const floorMat = tracker.track(
     new THREE.MeshStandardMaterial({
       map: floorMaps.map,
       roughnessMap: floorMaps.roughnessMap,
-      roughness: 0.82,
+      roughness: 0.80,
     }),
   );
   const shadowDecalTex = createContactShadowTex(tracker);
@@ -423,63 +474,92 @@ export function buildReadingRoom(
     parent.add(m);
   };
 
-  // --- Loft Shell: Back Wall, Left Wall with Tall Arched Windows, Right Wall, Floor, Ceiling ---
-  const floor = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(10.5, 6.8)), floorMat);
+  // --- Loft Shell: Back Wall, Side Walls, Floor, Ceiling (never leave bounds!) ---
+  const floor = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(11.4, 7.6)), floorMat);
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(0, 0, 1.4);
+  floor.position.set(0, 0, 2.2);
   floor.receiveShadow = true;
   root.add(floor);
 
-  const backWall = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(10.5, 4.4)), wallMat);
-  backWall.position.set(0, 2.2, -0.22);
+  const backWall = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(11.4, 4.6)), wallMat);
+  backWall.position.set(0, 2.3, ROOM_BACK_WALL_Z);
   backWall.receiveShadow = true;
   root.add(backWall);
 
   // Baseboard molding
-  const baseBoard = new THREE.Mesh(tracker.track(new THREE.BoxGeometry(10.5, 0.14, 0.03)), trimMat);
-  baseBoard.position.set(0, 0.07, -0.205);
+  const baseBoard = new THREE.Mesh(tracker.track(new THREE.BoxGeometry(11.4, 0.14, 0.03)), trimMat);
+  baseBoard.position.set(0, 0.07, ROOM_BACK_WALL_Z + 0.015);
   root.add(baseBoard);
 
   // Subtle side walls creating Scandinavian loft enclosure
-  const leftWall = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(6.8, 4.4)), wallMat);
-  leftWall.position.set(-4.35, 2.2, 2.2);
+  const leftWall = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(7.6, 4.6)), wallMat);
+  leftWall.position.set(ROOM_LEFT_WALL_X, 2.3, 2.2);
   leftWall.rotation.y = Math.PI / 2;
+  leftWall.receiveShadow = true;
   root.add(leftWall);
 
-  const rightWall = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(6.8, 4.4)), wallMat);
-  rightWall.position.set(4.35, 2.2, 2.2);
+  const rightWall = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(7.6, 4.6)), wallMat);
+  rightWall.position.set(ROOM_RIGHT_WALL_X, 2.3, 2.2);
   rightWall.rotation.y = -Math.PI / 2;
+  rightWall.receiveShadow = true;
   root.add(rightWall);
 
-  // Ribbed loft ceiling & white structural beams (matching uploaded loft reference!)
-  const ceiling = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(10.5, 6.8)), beamMat);
+  // Ribbed loft ceiling & warm cream structural beams
+  const ceiling = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(11.4, 7.6)), beamMat);
   ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.set(0, 3.25, 1.6);
+  ceiling.position.set(0, ROOM_CEILING_Y, 2.2);
   root.add(ceiling);
 
-  for (const bx of [-2.4, 0, 2.4]) {
-    const beam = new THREE.Mesh(tracker.track(new THREE.BoxGeometry(0.16, 0.22, 6.8)), beamMat);
-    beam.position.set(bx, 3.12, 1.6);
+  for (const bx of [-3.0, 0, 3.0]) {
+    const beam = new THREE.Mesh(tracker.track(new THREE.BoxGeometry(0.16, 0.22, 7.6)), beamMat);
+    beam.position.set(bx, ROOM_CEILING_Y - 0.13, 2.2);
     root.add(beam);
   }
 
   // Spiral galvanized metal air duct + rectangular ceiling diffusers
   const duct = new THREE.Mesh(
-    tracker.track(new THREE.CylinderGeometry(0.14, 0.14, 7.6, 18)),
+    tracker.track(new THREE.CylinderGeometry(0.14, 0.14, 9.6, 18)),
     ductMat,
   );
   duct.rotation.z = Math.PI / 2;
-  duct.position.set(0, 2.86, 0.72);
+  duct.position.set(0, 2.94, 0.72);
   root.add(duct);
-  for (const dx of [-1.45, 1.45]) {
+  for (const dx of [-1.75, 1.75]) {
     const diff = new THREE.Mesh(tracker.track(new THREE.BoxGeometry(0.32, 0.16, 0.32)), trimMat);
-    diff.position.set(dx, 2.75, 0.72);
+    diff.position.set(dx, 2.82, 0.72);
     root.add(diff);
   }
 
-  // --- Tall Arched Windows (two arched bays on back-left wall, calm device-time sky) ---
+  // Dynamic flanking groups so 1, 2, or 3 bookcases NEVER overlap window, lamp, desk, or posters
+  const leftFlank = new THREE.Group();
+  const rightFlank = new THREE.Group();
+  root.add(leftFlank, rightFlank);
+
+  // --- Tall Arched Window (left flank, calm device-time sky + GodRays source + light beams) ---
   const skyTex = createSkyTexture(tracker, profile);
   const skyMat = tracker.track(new THREE.MeshBasicMaterial({ map: skyTex }));
+  const windowGlowMat = tracker.track(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(profile.lightColor),
+      transparent: true,
+      opacity: profile.phase === 'night' ? 0.28 : 0.72,
+      depthWrite: false,
+    }),
+  );
+  let windowGlowMesh!: THREE.Mesh;
+  const beamGroup = new THREE.Group();
+  const beamTex = createBeamTexture(tracker);
+  const lightBeamMat = tracker.track(
+    new THREE.MeshBasicMaterial({
+      map: beamTex,
+      color: new THREE.Color(profile.lightColor),
+      transparent: true,
+      opacity: profile.phase === 'night' ? 0.08 : 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
 
   const addArchedWindow = (wx: number, wy: number, wz: number, w: number, h: number) => {
     const winGroup = new THREE.Group();
@@ -487,7 +567,6 @@ export function buildReadingRoom(
     const r = w / 2;
     const rectH = h - r;
 
-    // Sky glass: lower rect + arched semicircle top
     const rectGlass = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(w, rectH)), skyMat);
     rectGlass.position.set(0, -r / 2, 0.005);
     winGroup.add(rectGlass);
@@ -499,7 +578,14 @@ export function buildReadingRoom(
     archGlass.position.set(0, rectH / 2 - r / 2, 0.005);
     winGroup.add(archGlass);
 
-    // Deep white surround & mullions
+    // Subtle emissive pane used by GodRaysEffect on High quality
+    windowGlowMesh = new THREE.Mesh(
+      tracker.track(new THREE.PlaneGeometry(w * 0.92, h * 0.88)),
+      windowGlowMat,
+    );
+    windowGlowMesh.position.set(0, -0.02, 0.012);
+    winGroup.add(windowGlowMesh);
+
     const jambGeo = tracker.track(new THREE.BoxGeometry(0.08, h - r * 0.4, 0.11));
     const jL = new THREE.Mesh(jambGeo, trimMat);
     jL.position.set(-w / 2 - 0.04, -r * 0.25, 0.04);
@@ -515,7 +601,6 @@ export function buildReadingRoom(
     archRing.position.set(0, rectH / 2 - r / 2, 0.05);
     winGroup.add(archRing);
 
-    // Sill & vertical/horizontal crossbars
     const sill = new THREE.Mesh(tracker.track(new THREE.BoxGeometry(w + 0.26, 0.06, 0.18)), trimMat);
     sill.position.set(0, -h / 2 - 0.02, 0.07);
     winGroup.add(sill);
@@ -528,28 +613,74 @@ export function buildReadingRoom(
     mullH.position.set(0, rectH / 2 - r / 2, 0.03);
     winGroup.add(mullH);
 
-    root.add(winGroup);
+    // Subtle slanted volumetric light shafts spilling from the arched window across the floor
+    beamGroup.position.set(wx + 0.32, wy - 0.22, wz + 0.85);
+    beamGroup.rotation.set(0.28, 0.22, -0.52);
+    for (const [bx, bz, bw, bh] of [
+      [-0.12, 0, 0.92, 2.5],
+      [0.24, 0.22, 0.72, 2.3],
+    ]) {
+      const shaft = new THREE.Mesh(tracker.track(new THREE.PlaneGeometry(bw, bh)), lightBeamMat);
+      shaft.position.set(bx, 0, bz);
+      beamGroup.add(shaft);
+    }
+    leftFlank.add(beamGroup);
+
+    leftFlank.add(winGroup);
   };
 
-  addArchedWindow(-1.82, 1.48, -0.21, 0.88, 1.92);
+  addArchedWindow(-1.82, 1.50, ROOM_BACK_WALL_Z + 0.01, 0.88, 1.94);
 
-  // Window daylight streaming softly from left arched window
+  // Fine drifting dust motes floating inside window light beams (High only, <=30fps)
+  const dustCount = 110;
+  const dustPositions = new Float32Array(dustCount * 3);
+  const dustBase = new Float32Array(dustCount * 3);
+  const dustPhases = new Float32Array(dustCount);
+  for (let i = 0; i < dustCount; i++) {
+    const x = -2.2 + ((i * 73) % 100) * 0.022;
+    const y = 0.3 + ((i * 41) % 100) * 0.022;
+    const z = 0.1 + ((i * 59) % 100) * 0.016;
+    dustPositions[i * 3] = x;
+    dustPositions[i * 3 + 1] = y;
+    dustPositions[i * 3 + 2] = z;
+    dustBase[i * 3] = x;
+    dustBase[i * 3 + 1] = y;
+    dustBase[i * 3 + 2] = z;
+    dustPhases[i] = (i * 1.37) % (Math.PI * 2);
+  }
+  const dustGeo = tracker.track(new THREE.BufferGeometry());
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+  const dustMat = tracker.track(
+    new THREE.PointsMaterial({
+      map: createDustSpriteTexture(tracker),
+      size: 0.032,
+      transparent: true,
+      opacity: profile.phase === 'night' ? 0.18 : 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  const dustPoints = new THREE.Points(dustGeo, dustMat);
+  leftFlank.add(dustPoints);
+
+  // Window daylight streaming softly from left arched window (soft PCFShadowMap edges)
   const windowLight = new THREE.DirectionalLight(profile.lightColor, profile.lightIntensity);
-  windowLight.position.set(-2.8, 2.35, 2.6);
+  windowLight.position.set(-3.4, 2.75, 2.9);
   windowLight.castShadow = true;
-  windowLight.shadow.mapSize.set(1024, 1024);
+  windowLight.shadow.mapSize.set(2048, 2048);
+  windowLight.shadow.radius = 4;
   windowLight.shadow.camera.near = 0.5;
-  windowLight.shadow.camera.far = 11;
-  windowLight.shadow.camera.left = -3.4;
-  windowLight.shadow.camera.right = 3.4;
-  windowLight.shadow.camera.top = 2.9;
-  windowLight.shadow.camera.bottom = -0.5;
-  windowLight.shadow.bias = -0.0005;
-  windowLight.shadow.normalBias = 0.015;
+  windowLight.shadow.camera.far = 14;
+  windowLight.shadow.camera.left = -4.6;
+  windowLight.shadow.camera.right = 4.6;
+  windowLight.shadow.camera.top = 3.2;
+  windowLight.shadow.camera.bottom = -0.6;
+  windowLight.shadow.bias = -0.0004;
+  windowLight.shadow.normalBias = 0.018;
   scene.add(windowLight);
 
   // --- Woven Rug in front of bookcase ---
-  const rugTex = createRugTexture(tracker);
+  const rugTex = createRugTexture(tracker, maxAnisotropy);
   const rug = new THREE.Mesh(
     tracker.track(new THREE.PlaneGeometry(2.5, 1.4)),
     tracker.track(new THREE.MeshStandardMaterial({ map: rugTex, roughness: 0.96 })),
@@ -559,11 +690,13 @@ export function buildReadingRoom(
   rug.receiveShadow = true;
   root.add(rug);
 
-  // --- Wide-Screen / Study Props Group (hidden on narrow phone or Low quality) ---
-  const wideDecor = new THREE.Group();
+  // --- Wide-Screen / Study Props Groups (left & right flanks shift cleanly around bookcases!) ---
+  const wideDecorLeft = new THREE.Group();
+  const wideDecorRight = new THREE.Group();
   const extraProps = new THREE.Group();
-  wideDecor.add(extraProps);
-  root.add(wideDecor);
+  leftFlank.add(wideDecorLeft);
+  rightFlank.add(wideDecorRight);
+  wideDecorRight.add(extraProps);
 
   // 1. Brass Telescope on Tripod (left foreground near arched window)
   const telescope = new THREE.Group();
@@ -580,7 +713,7 @@ export function buildReadingRoom(
   tube.rotation.set(0.32, 0.65, -1.02);
   telescope.add(tube);
   addShadowBlob(telescope, 0.65, 0.65, 0, 0);
-  wideDecor.add(telescope);
+  wideDecorLeft.add(telescope);
 
   // 2. Potted Plant (left edge near window)
   const plantGroup = new THREE.Group();
@@ -599,7 +732,7 @@ export function buildReadingRoom(
     plantGroup.add(leaf);
   }
   addShadowBlob(plantGroup, 0.5, 0.5, 0, 0);
-  wideDecor.add(plantGroup);
+  wideDecorLeft.add(plantGroup);
 
   // 3. Tappable Floor Reading Lamp (right side of bookcase — ALWAYS clickable when room visible)
   let lampOn = profile.lampDefaultOn;
@@ -632,7 +765,26 @@ export function buildReadingRoom(
   bulb.position.y = 1.44;
   lampGroup.add(bulb);
 
-  const lampLight = new THREE.PointLight(0xffcb82, lampOn ? 2.4 : 0, 5.2, 1.4);
+  // Warm downward volumetric cone under floor lamp shade
+  const lampConeMat = tracker.track(
+    new THREE.MeshBasicMaterial({
+      map: beamTex,
+      color: 0xffd088,
+      transparent: true,
+      opacity: lampOn ? 0.24 : 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const lampCone = new THREE.Mesh(
+    tracker.track(new THREE.CylinderGeometry(0.18, 0.72, 1.38, 20, 1, true)),
+    lampConeMat,
+  );
+  lampCone.position.y = 0.74;
+  lampGroup.add(lampCone);
+
+  const lampLight = new THREE.PointLight(0xffcb82, lampOn ? 3.2 : 0, 6.2, 1.4);
   lampLight.position.set(1.06, 1.42, 0.26);
   scene.add(lampLight);
 
@@ -644,7 +796,7 @@ export function buildReadingRoom(
   lampToggleHit.userData.isLamp = true;
   lampGroup.add(lampToggleHit);
   addShadowBlob(lampGroup, 0.52, 0.52, 0, 0);
-  root.add(lampGroup);
+  rightFlank.add(lampGroup);
 
   // 4. Wooden Study Desk (right side) with Globe, Brass Orrery, Chessboard, Hourglass, Mug, Glasses, Stacked Books
   const desk = new THREE.Group();
@@ -673,7 +825,7 @@ export function buildReadingRoom(
   desk.add(globeRing);
   const globe = new THREE.Mesh(
     tracker.track(new THREE.SphereGeometry(0.102, 20, 16)),
-    tracker.track(new THREE.MeshStandardMaterial({ map: createGlobeTexture(tracker), roughness: 0.45 })),
+    tracker.track(new THREE.MeshStandardMaterial({ map: createGlobeTexture(tracker, maxAnisotropy), roughness: 0.45 })),
   );
   globe.position.set(-0.28, topY + 0.16, -0.10);
   globe.rotation.z = 0.4;
@@ -714,7 +866,7 @@ export function buildReadingRoom(
   // Chessboard + low-poly pieces
   const board = new THREE.Mesh(
     tracker.track(new THREE.BoxGeometry(0.24, 0.018, 0.24)),
-    tracker.track(new THREE.MeshStandardMaterial({ map: createChessboardTexture(tracker), roughness: 0.5 })),
+    tracker.track(new THREE.MeshStandardMaterial({ map: createChessboardTexture(tracker, maxAnisotropy), roughness: 0.5 })),
   );
   board.position.set(-0.08, topY + 0.03, 0.11);
   desk.add(board);
@@ -801,7 +953,7 @@ export function buildReadingRoom(
     chair.add(arm);
   }
   addShadowBlob(chair, 0.9, 0.9, 0, 0);
-  wideDecor.add(chair);
+  wideDecorRight.add(chair);
 
   // --- 5 Framed Public-Domain / Original Self-Made Study Posters (clickable for custom user picture!) ---
   const posterHits: THREE.Mesh[] = [];
@@ -809,17 +961,18 @@ export function buildReadingRoom(
   const defaultPosterTex = new Map<PosterSlotId, THREE.CanvasTexture>();
   const posterFrameMat = tracker.track(new THREE.MeshStandardMaterial({ color: '#1e1b18', roughness: 0.45 }));
 
-  const placements: Array<{ slot: PosterSlotId; x: number; y: number; z: number; rotY?: number }> = [
-    { slot: 'star_chart', x: 1.24, y: 1.98, z: -0.20 },
-    { slot: 'world_map', x: 2.02, y: 1.54, z: -0.20 },
-    { slot: 'botanical', x: -1.10, y: 1.98, z: -0.20 },
-    { slot: 'periodic', x: -2.74, y: 1.56, z: -0.20 },
-    { slot: 'great_wave', x: 1.96, y: 2.18, z: -0.20 },
+  const placements: Array<{ slot: PosterSlotId; side: 'left' | 'right'; x: number; y: number; z: number; rotY?: number }> = [
+    { slot: 'star_chart', side: 'right', x: 1.24, y: 1.98, z: -0.20 },
+    { slot: 'world_map', side: 'right', x: 2.02, y: 1.54, z: -0.20 },
+    { slot: 'botanical', side: 'left', x: -1.10, y: 1.98, z: -0.20 },
+    { slot: 'periodic', side: 'left', x: -2.74, y: 1.56, z: -0.20 },
+    { slot: 'great_wave', side: 'right', x: 1.96, y: 2.18, z: -0.20 },
   ];
 
   for (const p of placements) {
     const def = POSTER_SLOTS.find((s) => s.id === p.slot)!;
     const defTex = createDefaultPosterTexture(tracker, p.slot);
+    defTex.anisotropy = maxAnisotropy;
     defaultPosterTex.set(p.slot, defTex);
 
     const frameGroup = new THREE.Group();
@@ -840,50 +993,93 @@ export function buildReadingRoom(
     frameGroup.add(art);
     posterHits.push(art);
 
-    root.add(frameGroup);
+    if (p.side === 'left') leftFlank.add(frameGroup);
+    else rightFlank.add(frameGroup);
   }
 
   scene.add(root);
+
+  let currentTier: EffectiveQuality = 'high';
+  let dustClock = 0;
 
   return {
     root,
     lampToggleHit,
     lampLight,
     windowLight,
+    windowGlowMesh,
     posterHits,
     profile,
     setPosterTexture(slotId, tex) {
       const mat = posterMats.get(slotId);
       if (!mat) return;
+      if (tex) tex.anisotropy = maxAnisotropy;
       mat.map = tex ?? defaultPosterTex.get(slotId) ?? null;
       mat.needsUpdate = true;
     },
     setLampOn(on: boolean) {
       lampOn = on;
-      lampLight.intensity = on ? 2.4 : 0;
-      shadeMat.emissiveIntensity = on ? 0.85 : 0.02;
+      lampLight.intensity = on ? 3.2 : 0;
+      shadeMat.emissiveIntensity = on ? 0.92 : 0.02;
       bulbMat.color.setHex(on ? 0xffe4aa : 0x777168);
+      lampConeMat.opacity = on && currentTier !== 'low' ? 0.24 : 0;
     },
     isLampOn: () => lampOn,
     setWideDecorVisible(visible: boolean) {
-      wideDecor.visible = visible;
+      wideDecorLeft.visible = visible;
+      wideDecorRight.visible = visible;
+    },
+    setBookcaseSpan(spanWidth: number) {
+      const delta = Math.max(0, (spanWidth - 1.38) / 2);
+      const clampedDelta = Math.min(1.85, delta);
+      leftFlank.position.x = -clampedDelta;
+      rightFlank.position.x = clampedDelta;
+      lampLight.position.x = 1.06 + clampedDelta;
+      rug.scale.x = Math.min(2.6, Math.max(1, spanWidth / 1.48));
     },
     setQualityTier(tier: EffectiveQuality) {
+      currentTier = tier;
       if (tier === 'high') {
         windowLight.castShadow = true;
-        windowLight.shadow.mapSize.set(1024, 1024);
+        windowLight.shadow.mapSize.set(2048, 2048);
+        windowLight.shadow.needsUpdate = true;
         extraProps.visible = true;
+        beamGroup.visible = true;
+        dustPoints.visible = true;
+        lampCone.visible = true;
+        lampConeMat.opacity = lampOn ? 0.24 : 0;
       } else if (tier === 'medium') {
         windowLight.castShadow = true;
-        windowLight.shadow.mapSize.set(512, 512);
+        windowLight.shadow.mapSize.set(1024, 1024);
+        windowLight.shadow.needsUpdate = true;
         extraProps.visible = true;
+        beamGroup.visible = true;
+        dustPoints.visible = false;
+        lampCone.visible = true;
+        lampConeMat.opacity = lampOn ? 0.2 : 0;
       } else {
         windowLight.castShadow = false;
         extraProps.visible = false;
+        beamGroup.visible = false;
+        dustPoints.visible = false;
+        lampCone.visible = false;
       }
     },
     animateOrrery(dt: number) {
       orreryArm.rotation.y += dt * 0.4;
+    },
+    animateDust(dt: number) {
+      if (currentTier !== 'high' || !dustPoints.visible) return;
+      dustClock += dt;
+      const attr = dustGeo.getAttribute('position') as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < dustCount; i++) {
+        const ph = dustPhases[i];
+        arr[i * 3] = dustBase[i * 3] + Math.sin(dustClock * 0.35 + ph) * 0.04;
+        arr[i * 3 + 1] = dustBase[i * 3 + 1] + Math.sin(dustClock * 0.22 + ph * 1.3) * 0.06;
+        arr[i * 3 + 2] = dustBase[i * 3 + 2] + Math.cos(dustClock * 0.28 + ph * 0.7) * 0.03;
+      }
+      attr.needsUpdate = true;
     },
   };
 }

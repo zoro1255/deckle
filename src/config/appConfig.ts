@@ -7,9 +7,9 @@ export const APP_CONFIG = {
   shortName: 'Deckle',
   authorCredit: 'Developed by zoro',
   tagline: 'Local and cloud reader for comics, manga, books, and PDFs',
-  version: '0.3.0',
+  version: '0.3.1',
   dbName: 'panelshelf-db', // Kept stable so existing saved libraries are preserved
-  dbVersion: 2,
+  dbVersion: 3,
   opfsDirName: 'panelshelf-blobs',
   backupFormatId: 'deckle-backup',
   legacyBackupFormatIds: ['panelshelf-backup'] as const,
@@ -23,9 +23,9 @@ export const APP_CONFIG = {
   /** Number of pages ahead/behind current page to preload. */
   comicPreloadRadius: 2,
 
-  /** Maximum cover thumbnail dimensions stored in IndexedDB. */
-  thumbnailMaxWidth: 420,
-  thumbnailMaxHeight: 620,
+  /** Maximum cover thumbnail dimensions stored in IndexedDB (small to keep storage lean). */
+  thumbnailMaxWidth: 240,
+  thumbnailMaxHeight: 360,
 
   /** Default page-size when paginating the 3D bookshelf for large libraries. */
   shelf3DBooksPerPage: 60,

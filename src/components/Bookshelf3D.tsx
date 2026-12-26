@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  EffectComposer,
+  EffectPass,
+  GodRaysEffect,
+  RenderPass,
+  ToneMappingEffect,
+  ToneMappingMode,
+} from 'postprocessing';
+import { N8AOPostPass } from 'n8ao';
+import {
   ArrowDown,
   ArrowUp,
   BookOpen,
@@ -28,6 +37,10 @@ import { readFileBlob, saveFileBlob } from '../core/storage';
 import { detectPlatformCapabilities } from '../core/platform';
 import { sortShelves, truncateShelfLabel } from '../core/shelfUtils';
 import {
+  ROOM_LEFT_WALL_X,
+  ROOM_RIGHT_WALL_X,
+  ROOM_FRONT_MAX_Z,
+  ROOM_BACK_WALL_Z,
   buildReadingRoom,
   createDisposableTracker,
   createLoftEnvironmentMap,
@@ -35,6 +48,7 @@ import {
   type ReadingRoomHandles,
 } from '../core/shelfRoomBuilder';
 import {
+  OAK_CASE_HEIGHT,
   OAK_CASE_WIDTH,
   getMeasuredOakCompartments,
   loadOrBuildReaderBookcase,
@@ -52,6 +66,7 @@ interface Bookshelf3DProps {
   items: LibraryItem[];
   shelves: Collection[];
   activeShelfId?: string;
+  jumpToBookId?: string | null;
   progressMap: Map<string, ReadingProgress>;
   shelfStyle: ShelfStyle;
   spineStyle: SpineStyle;
@@ -78,12 +93,15 @@ interface Bookshelf3DProps {
 const CASE_GAP = 0.16;
 const CASE_STRIDE = OAK_CASE_WIDTH + CASE_GAP;
 const BASE_COMPARTMENTS = getMeasuredOakCompartments();
+const MAX_COVER_TEX_CACHE = 160;
 
 interface PlacedBook {
   item: LibraryItem;
   caseIndex: number;
-  compIndex: number;
-  homePos: THREE.Vector3;
+  comp: CompartmentSpec;
+  localX: number; // relative to owning bookcase center (0)
+  y: number;
+  z: number;
   homeRotZ: number;
   width: number;
   height: number;
@@ -101,6 +119,8 @@ interface BayPlan {
   label: string;
   bookCount: number;
   editable: boolean;
+  /** True only for the FIRST compartment of a section so labels never repeat per bay. */
+  showLabel: boolean;
 }
 
 interface BookRecord {
@@ -117,6 +137,8 @@ interface BookRecord {
   width: number;
   height: number;
   depth: number;
+  caseIndex: number;
+  comp: CompartmentSpec;
   hitMesh: THREE.Mesh;
   tracker: DisposableTracker;
 }
@@ -130,19 +152,73 @@ function hashSeed(id: string): number {
   return ((h >>> 0) % 1000) / 1000;
 }
 
-function createPaperEdgeTexture(tracker: DisposableTracker): THREE.CanvasTexture {
+function getMaxCasesForWidth(width: number): number {
+  if (width < 640) return 1;
+  if (width < 1120) return 2;
+  return 3;
+}
+
+function createPaperEdgeTexture(
+  tracker: DisposableTracker,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 256;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#efe9db';
+  ctx.fillStyle = '#efe6d5';
   ctx.fillRect(0, 0, c.width, c.height);
   for (let y = 0; y < c.height; y += 2) {
-    ctx.fillStyle = y % 4 === 0 ? 'rgba(130, 114, 92, 0.18)' : 'rgba(255, 255, 255, 0.12)';
+    ctx.fillStyle = y % 4 === 0 ? 'rgba(122, 102, 76, 0.22)' : 'rgba(255, 250, 240, 0.16)';
     ctx.fillRect(0, y, c.width, 1);
+  }
+  // Faint paper deckle speckle
+  for (let i = 0; i < 240; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(110, 92, 68, 0.08)' : 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect((i * 37) % c.width, (i * 53) % c.height, 2, 1);
   }
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+function createBookContactShadowTexture(tracker: DisposableTracker): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 64, 4, 32, 64, 58);
+  grad.addColorStop(0, 'rgba(18, 12, 8, 0.45)');
+  grad.addColorStop(0.65, 'rgba(18, 12, 8, 0.18)');
+  grad.addColorStop(1, 'rgba(18, 12, 8, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 128);
+  return tracker.track(new THREE.CanvasTexture(c));
+}
+
+function createClothGrainBumpTexture(
+  tracker: DisposableTracker,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 2) {
+    ctx.fillStyle = y % 4 === 0 ? 'rgba(155,155,155,0.28)' : 'rgba(105,105,105,0.25)';
+    ctx.fillRect(0, y, 128, 1);
+  }
+  for (let x = 0; x < 128; x += 3) {
+    ctx.fillStyle = 'rgba(138,138,138,0.18)';
+    ctx.fillRect(x, 0, 1, 128);
+  }
+  const tex = tracker.track(new THREE.CanvasTexture(c));
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
@@ -150,68 +226,72 @@ function createSpineTexture(
   tracker: DisposableTracker,
   item: LibraryItem,
   spineStyle: SpineStyle,
+  maxAnisotropy: number,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 160;
-  c.height = 512;
+  c.width = 192;
+  c.height = 640;
   const ctx = c.getContext('2d')!;
   const base = item.spineColor || '#4d3b2d';
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, c.width, c.height);
 
+  // Curved cylindrical shading + subtle hinge creases
   const shade = ctx.createLinearGradient(0, 0, c.width, 0);
-  shade.addColorStop(0, 'rgba(0,0,0,0.34)');
-  shade.addColorStop(0.28, 'rgba(255,255,255,0.12)');
-  shade.addColorStop(0.72, 'rgba(0,0,0,0.03)');
-  shade.addColorStop(1, 'rgba(0,0,0,0.36)');
+  shade.addColorStop(0, 'rgba(0,0,0,0.40)');
+  shade.addColorStop(0.14, 'rgba(0,0,0,0.08)');
+  shade.addColorStop(0.32, 'rgba(255,255,255,0.14)');
+  shade.addColorStop(0.70, 'rgba(0,0,0,0.04)');
+  shade.addColorStop(0.88, 'rgba(0,0,0,0.10)');
+  shade.addColorStop(1, 'rgba(0,0,0,0.42)');
   ctx.fillStyle = shade;
   ctx.fillRect(0, 0, c.width, c.height);
 
-  if (spineStyle === 'textured') {
-    for (let i = 0; i < 800; i++) {
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.045)';
-      ctx.fillRect((i * 47) % c.width, (i * 83) % c.height, 2, 2);
-    }
+  // Fine cloth / paper fiber grain
+  const grainCount = spineStyle === 'textured' ? 1400 : 520;
+  for (let i = 0; i < grainCount; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.05)';
+    ctx.fillRect((i * 47) % c.width, (i * 83) % c.height, 2, 2);
   }
 
   const ink = getContrastingTextColor(base);
   if (spineStyle === 'classic') {
     ctx.fillStyle = ink;
-    ctx.globalAlpha = 0.36;
-    ctx.fillRect(14, 34, c.width - 28, 4);
-    ctx.fillRect(14, 44, c.width - 28, 2);
-    ctx.fillRect(14, c.height - 54, c.width - 28, 2);
-    ctx.fillRect(14, c.height - 46, c.width - 28, 4);
+    ctx.globalAlpha = 0.4;
+    ctx.fillRect(16, 40, c.width - 32, 5);
+    ctx.fillRect(16, 52, c.width - 32, 2);
+    ctx.fillRect(16, c.height - 64, c.width - 32, 2);
+    ctx.fillRect(16, c.height - 54, c.width - 32, 5);
     ctx.globalAlpha = 1;
   }
 
   ctx.fillStyle = ink;
-  ctx.globalAlpha = 0.80;
-  ctx.font = '600 20px Inter, system-ui, sans-serif';
+  ctx.globalAlpha = 0.84;
+  ctx.font = '600 24px Inter, system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(
     item.format === 'epub-fixed' ? 'BOOK' : item.format.toUpperCase().slice(0, 4),
     c.width / 2,
-    c.height - 78,
+    c.height - 96,
   );
   ctx.globalAlpha = 1;
 
   ctx.save();
-  ctx.translate(c.width / 2, c.height * 0.45);
+  ctx.translate(c.width / 2, c.height * 0.44);
   ctx.rotate(Math.PI / 2);
   ctx.fillStyle = ink;
   ctx.font =
-    '700 32px Inter, "Noto Sans Devanagari", "Noto Sans JP", "Nirmala UI", "Yu Gothic UI", system-ui, sans-serif';
+    '700 38px Inter, "Noto Sans Devanagari", "Noto Sans JP", "Nirmala UI", "Yu Gothic UI", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const cleanTitle = item.title.replace(/^DEMO:\s*/i, '');
-  ctx.fillText(truncateShelfLabel(cleanTitle, 24), 0, 0, 330);
+  ctx.fillText(truncateShelfLabel(cleanTitle, 24), 0, 0, 410);
   ctx.restore();
 
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
@@ -219,6 +299,7 @@ function createBackCoverTexture(
   tracker: DisposableTracker,
   item: LibraryItem,
   progress?: ReadingProgress,
+  maxAnisotropy = 4,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 384;
@@ -281,12 +362,14 @@ function createBackCoverTexture(
 
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
 function createFallbackInsidePageTexture(
   tracker: DisposableTracker,
   item: LibraryItem,
+  maxAnisotropy = 4,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 384;
@@ -310,47 +393,46 @@ function createFallbackInsidePageTexture(
 
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
+/**
+ * Larger, sharper enamel shelf label plates (1024x128) rendered once per section.
+ */
 function createShelfPlateTexture(
   tracker: DisposableTracker,
   label: string,
   count: number,
   isHighlighted: boolean,
+  maxAnisotropy: number,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 56;
+  c.width = 1024;
+  c.height = 128;
   const ctx = c.getContext('2d')!;
 
-  // Bottle-green enamel plate with oak/brass rim
-  ctx.fillStyle = isHighlighted ? '#1e3e30' : '#10261d';
+  ctx.fillStyle = isHighlighted ? '#1e4232' : '#0f241b';
   ctx.fillRect(0, 0, c.width, c.height);
-  ctx.strokeStyle = isHighlighted ? '#c7a9f2' : '#c9a063';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(3, 3, c.width - 6, c.height - 6);
+  ctx.strokeStyle = isHighlighted ? '#c7a9f2' : '#d2a663';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
 
   const text = truncateShelfLabel(label, 18);
   const full = `${text} (${count})`;
-  ctx.fillStyle = '#ede9dd';
+  ctx.fillStyle = '#f2ede1';
   ctx.font =
-    '700 32px Inter, "Noto Sans Devanagari", "Noto Sans JP", "Nirmala UI", "Yu Gothic UI", system-ui, sans-serif';
+    '700 62px Inter, "Noto Sans Devanagari", "Noto Sans JP", "Nirmala UI", "Yu Gothic UI", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(full, c.width / 2, c.height / 2 + 1, c.width - 28);
+  ctx.fillText(full, c.width / 2, c.height / 2 + 2, c.width - 56);
 
   const tex = tracker.track(new THREE.CanvasTexture(c));
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }
 
-/**
- * Distributes books across one or more 3x2 oak bookcases (6 compartments each).
- * Measures every position directly from BASE_COMPARTMENTS so books sit flush on oak planks
- * and never cut into the frame, divider, or vertical plank back.
- */
 function computeShelfLayout(
   items: LibraryItem[],
   shelves: Collection[],
@@ -400,6 +482,7 @@ function computeShelfLayout(
 
   const bays: BayPlan[] = [];
   const books: PlacedBook[] = [];
+  const sectionLabelShown = new Set<string>();
   let caseIndex = 0;
   let compCursor = 0;
 
@@ -409,6 +492,8 @@ function computeShelfLayout(
       compCursor = 0;
     }
     const comp = BASE_COMPARTMENTS[compCursor];
+    const showLabel = !sectionLabelShown.has(shelfId);
+    sectionLabelShown.add(shelfId);
     bays.push({
       caseIndex,
       comp,
@@ -416,6 +501,7 @@ function computeShelfLayout(
       label,
       bookCount: count,
       editable,
+      showLabel,
     });
     const used = { caseIndex, comp };
     compCursor++;
@@ -444,25 +530,22 @@ function computeShelfLayout(
       const rawH =
         item.isManga ? 0.255 : item.format === 'pdf' ? 0.325 : item.format === 'epub' ? 0.278 : 0.305;
       let height = Math.min(maxH, rawH + (seed - 0.5) * 0.022);
-      const depth = Math.min(0.26, Math.max(0.155, height * aspect));
+      const depth = Math.min(0.25, Math.max(0.155, height * aspect));
 
       const leanAngle = seed > 0.8 ? -0.045 * (seed - 0.65) * 2.0 : 0;
       const leanExtra = Math.abs(Math.sin(leanAngle)) * height;
       const gap = 0.009 + seed * 0.014;
 
-      if (cursorX + thickness + leanExtra > slot.comp.maxX - 0.012) {
+      if (cursorX + thickness + leanExtra > slot.comp.maxX - 0.014) {
         slot = nextCompartment(bucket.shelfId, bucket.label, bucket.items.length, bucket.editable);
         maxH = slot.comp.innerHeight - 0.032;
         height = Math.min(maxH, rawH + (seed - 0.5) * 0.022);
         cursorX = slot.comp.minX + 0.016;
       }
 
-      const caseOffsetX = slot.caseIndex * CASE_STRIDE;
-      const x = caseOffsetX + cursorX + thickness / 2 + leanExtra * 0.4;
-      // Book bottom rests FLUSH on floorY (0 floating, 0 cutting!)
+      const localX = cursorX + thickness / 2 + leanExtra * 0.4;
       const y = slot.comp.floorY + height / 2;
-      // Back edge stays clearly forward of backZ plank face (+0.012m clearance)
-      const z = slot.comp.backZ + depth / 2 + 0.014 + seed * 0.028;
+      const z = slot.comp.backZ + depth / 2 + 0.014 + seed * 0.024;
       cursorX += thickness + leanExtra + gap;
 
       const sig = [
@@ -481,8 +564,10 @@ function computeShelfLayout(
       books.push({
         item,
         caseIndex: slot.caseIndex,
-        compIndex: slot.comp.index,
-        homePos: new THREE.Vector3(x, y, z),
+        comp: slot.comp,
+        localX,
+        y,
+        z,
         homeRotZ: leanAngle,
         width: thickness,
         height,
@@ -502,6 +587,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
   items,
   shelves,
   activeShelfId,
+  jumpToBookId,
   progressMap,
   shelfStyle,
   spineStyle,
@@ -526,7 +612,11 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const posterInputRef = useRef<HTMLInputElement>(null);
-  const [activeCaseIdx, setActiveCaseIdx] = useState(0);
+  const [maxCasesPerPage, setMaxCasesPerPage] = useState(() =>
+    typeof window !== 'undefined' ? getMaxCasesForWidth(window.innerWidth) : 3,
+  );
+  const [activePageIdx, setActivePageIdx] = useState(0);
+  const [caseLoadedTick, setCaseLoadedTick] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showBack, setShowBack] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
@@ -547,8 +637,23 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     () => computeShelfLayout(items, shelves, activeShelfId, progressMap, spineStyle),
     [items, shelves, activeShelfId, progressMap, spineStyle],
   );
-  const totalCases = layout.caseCount;
-  const clampedCaseIdx = Math.min(activeCaseIdx, totalCases - 1);
+
+  const totalPages = Math.max(1, Math.ceil(layout.caseCount / maxCasesPerPage));
+  const clampedPageIdx = Math.min(activePageIdx, totalPages - 1);
+  const startCaseIdx = clampedPageIdx * maxCasesPerPage;
+  const endCaseIdx = Math.min(layout.caseCount, startCaseIdx + maxCasesPerPage);
+  const casesOnPage = Math.max(1, endCaseIdx - startCaseIdx);
+  const visibleSpanW = casesOnPage * OAK_CASE_WIDTH + (casesOnPage - 1) * CASE_GAP;
+
+  // Jump automatically to the shelf page containing a searched book
+  useEffect(() => {
+    if (!jumpToBookId) return;
+    const found = layout.books.find((b) => b.item.id === jumpToBookId);
+    if (found) {
+      const targetPage = Math.floor(found.caseIndex / maxCasesPerPage);
+      setActivePageIdx((prev) => (prev === targetPage ? prev : targetPage));
+    }
+  }, [jumpToBookId, layout.books, maxCasesPerPage]);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? null,
@@ -581,10 +686,16 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     onQualityDetected,
   };
 
+  const prevPageIdxRef = useRef(clampedPageIdx);
+
   const runtimeRef = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     renderer: THREE.WebGLRenderer;
+    composer: EffectComposer | null;
+    n8aoPass: N8AOPostPass | null;
+    effectPassHigh: EffectPass | null;
+    effectPassMed: EffectPass | null;
     room: ReadingRoomHandles;
     casesGroup: THREE.Group;
     caseTracker: DisposableTracker;
@@ -600,22 +711,27 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     coverTexCache: Map<string, { tex: THREE.Texture; url: string }>;
     posterTexCache: Map<string, { tex: THREE.Texture; url: string }>;
     paperMat: THREE.MeshStandardMaterial;
+    clothBumpTex: THREE.CanvasTexture;
+    headbandMat: THREE.MeshStandardMaterial;
+    bookShadowMat: THREE.MeshBasicMaterial;
     ribbonMat: THREE.MeshStandardMaterial;
     insideEndpaperMat: THREE.MeshStandardMaterial;
     pickables: THREE.Mesh[];
     platePickables: THREE.Mesh[];
     sharedTracker: DisposableTracker;
-    targetCamX: number;
-    currentCamX: number;
+    maxAnisotropy: number;
+    slideOffsetX: number;
     targetCamY: number;
     currentCamY: number;
     minCamY: number;
     maxCamY: number;
     camZ: number;
+    visibleSpanW: number;
     parallaxX: number;
     parallaxY: number;
     targetParallaxX: number;
     targetParallaxY: number;
+    updateFraming: (w: number, h: number, spanW: number) => void;
     scheduleRender: () => void;
     markShadowsDirty: () => void;
     renderCount: number;
@@ -632,15 +748,20 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     reduceMotion: reduceAnimations,
     enableParallax,
     qualityMode,
+    totalPages: 1,
+    clampedPageIdx: 0,
     openShelfEdit: (_shelfId: string) => {},
     openPosterEdit: (_slotId: PosterSlotId) => {},
     selectBook: (_id: string | null, _flipBack = false) => {},
+    stepPage: (_dir: -1 | 1) => {},
   });
   uiStateRef.current.selectedId = selectedId;
   uiStateRef.current.showBack = showBack;
   uiStateRef.current.openingId = openingId;
   uiStateRef.current.enableParallax = enableParallax;
   uiStateRef.current.qualityMode = qualityMode;
+  uiStateRef.current.totalPages = totalPages;
+  uiStateRef.current.clampedPageIdx = clampedPageIdx;
   uiStateRef.current.reduceMotion =
     reduceAnimations || detectPlatformCapabilities().prefersReducedMotion;
   uiStateRef.current.openShelfEdit = (shelfId: string) => {
@@ -660,13 +781,9 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     setSelectedId(id);
     setShowBack(flipBack);
   };
-
-  useEffect(() => {
-    const rt = runtimeRef.current;
-    if (!rt) return;
-    rt.targetCamX = clampedCaseIdx * CASE_STRIDE;
-    rt.scheduleRender();
-  }, [clampedCaseIdx]);
+  uiStateRef.current.stepPage = (dir: -1 | 1) => {
+    setActivePageIdx((p) => THREE.MathUtils.clamp(p + dir, 0, Math.max(0, uiStateRef.current.totalPages - 1)));
+  };
 
   useEffect(() => {
     if (!registerBackHandler) return;
@@ -701,7 +818,6 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
   }, []);
 
   const triggerOpenBook = (item: LibraryItem) => {
-    // EffectsLayer handles the <0.7s dither explosion over the opening reader without delaying reading
     if (uiStateRef.current.reduceMotion) {
       onOpen(item);
       return;
@@ -715,7 +831,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     }, 320);
   };
 
-  // Effect #1: Create WebGLRenderer ONCE, build Scandinavian loft study, HDRI, and demand-driven render loop
+  // Effect #1: Create WebGLRenderer ONCE, postprocessing (N8AO + GodRays + ToneMapping), room & loop
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -743,22 +859,30 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     }
 
     const startAutoTier = detectInitialQualityTier(renderer.getContext());
+    const startQuality = resolveQualityTier(uiStateRef.current.qualityMode, startAutoTier);
     setAutoQuality(startAutoTier);
-    callbacksRef.current.onQualityDetected?.(resolveQualityTier(uiStateRef.current.qualityMode, startAutoTier));
+    callbacksRef.current.onQualityDetected?.(startQuality);
+
+    const isPhoneInit = (container.clientWidth || window.innerWidth) < 640;
+    const rawAniso = renderer.capabilities.getMaxAnisotropy();
+    const maxAnisotropy = Math.max(1, isPhoneInit ? Math.min(8, rawAniso) : rawAniso);
 
     const sharedTracker = createDisposableTracker();
     const styleDisposables = createDisposableTracker();
     const platesTracker = createDisposableTracker();
     const caseTracker = createDisposableTracker();
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, startAutoTier === 'high' ? 2 : 1.5));
-    renderer.setSize(container.clientWidth || 800, container.clientHeight || 560);
-    renderer.shadowMap.enabled = startAutoTier !== 'low';
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, startQuality === 'high' ? 2 : 1.5));
+    const initW = Math.max(1, container.clientWidth || 800);
+    const initH = Math.max(1, container.clientHeight || 560);
+    renderer.setSize(initW, initH);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = startQuality !== 'low';
+    renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap was removed in Three.js 0.187+
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMapping = startQuality === 'low' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.06;
     renderer.domElement.className = 'shelf3d-canvas';
     renderer.domElement.setAttribute('aria-label', '3D oak bookshelf and study room');
     container.innerHTML = '';
@@ -773,15 +897,15 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#cfd5da');
+    scene.background = new THREE.Color('#bfb4a3');
 
-    const room = buildReadingRoom(scene, sharedTracker);
+    const room = buildReadingRoom(scene, sharedTracker, maxAnisotropy);
     const envTex = createLoftEnvironmentMap(renderer, room.profile, sharedTracker);
     scene.environment = envTex;
-    room.setQualityTier(resolveQualityTier(uiStateRef.current.qualityMode, startAutoTier));
+    room.setQualityTier(startQuality);
 
-    // Soft daylight ambient fill so oak shelves & books stay clearly readable
-    const hemi = new THREE.HemisphereLight(0xf6f8fa, 0x876747, room.profile.phase === 'night' ? 0.85 : 1.35);
+    // Warm bounce fill light tuned for contrast (not washed out)
+    const hemi = new THREE.HemisphereLight(0xf3eadc, 0x6f5136, room.profile.phase === 'night' ? 0.65 : 1.08);
     scene.add(hemi);
 
     const casesGroup = new THREE.Group();
@@ -791,9 +915,17 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     scene.add(booksGroup);
     scene.add(platesGroup);
 
-    const paperTex = createPaperEdgeTexture(sharedTracker);
+    const paperTex = createPaperEdgeTexture(sharedTracker, maxAnisotropy);
+    const clothBumpTex = createClothGrainBumpTexture(sharedTracker, maxAnisotropy);
+    const bookShadowTex = createBookContactShadowTexture(sharedTracker);
     const paperMat = sharedTracker.track(
-      new THREE.MeshStandardMaterial({ map: paperTex, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ map: paperTex, roughness: 0.94 }),
+    );
+    const headbandMat = sharedTracker.track(
+      new THREE.MeshStandardMaterial({ color: '#ede5d2', roughness: 0.85 }),
+    );
+    const bookShadowMat = sharedTracker.track(
+      new THREE.MeshBasicMaterial({ map: bookShadowTex, transparent: true, depthWrite: false }),
     );
     const ribbonMat = sharedTracker.track(
       new THREE.MeshStandardMaterial({ color: '#c7a9f2', roughness: 0.55 }),
@@ -802,16 +934,73 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       new THREE.MeshStandardMaterial({ color: '#ede9dd', roughness: 0.88 }),
     );
 
-    const camera = new THREE.PerspectiveCamera(36, 1.5, 0.08, 22);
+    const camera = new THREE.PerspectiveCamera(38, initW / initH, 0.08, 22);
+
+    // Build post-processing pipeline (ToneMappingEffect inside EffectComposer + N8AOPostPass + GodRaysEffect on High)
+    let composer: EffectComposer | null = null;
+    let n8aoPass: N8AOPostPass | null = null;
+    let effectPassHigh: EffectPass | null = null;
+    let effectPassMed: EffectPass | null = null;
+    try {
+      composer = new EffectComposer(renderer, {
+        frameBufferType: THREE.HalfFloatType,
+        multisampling: 0,
+      });
+      const renderPass = new RenderPass(scene, camera);
+      composer.addPass(renderPass);
+
+      n8aoPass = new N8AOPostPass(scene, camera, initW, initH);
+      n8aoPass.configuration.gammaCorrection = false; // Keep linear until ToneMappingEffect
+      n8aoPass.configuration.aoRadius = 0.24;
+      n8aoPass.configuration.distanceFalloff = 0.85;
+      n8aoPass.configuration.intensity = 2.4;
+      n8aoPass.configuration.aoSamples = 12;
+      n8aoPass.configuration.denoiseSamples = 6;
+      n8aoPass.configuration.halfRes = startQuality === 'medium';
+      composer.addPass(n8aoPass);
+
+      const godRays = new GodRaysEffect(camera, room.windowGlowMesh, {
+        samples: 36,
+        density: 0.92,
+        decay: 0.92,
+        weight: 0.22,
+        exposure: 0.32,
+        clampMax: 0.78,
+      });
+      const toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
+      effectPassHigh = new EffectPass(camera, godRays, toneMapping);
+      effectPassMed = new EffectPass(camera, new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
+      if (startQuality === 'high') {
+        composer.addPass(effectPassHigh);
+        effectPassHigh.renderToScreen = true;
+      } else if (startQuality === 'medium') {
+        composer.addPass(effectPassMed);
+        effectPassMed.renderToScreen = true;
+      }
+      composer.setSize(initW, initH);
+      renderer.setRenderTarget(null);
+    } catch {
+      composer = null;
+      n8aoPass = null;
+      effectPassHigh = null;
+      effectPassMed = null;
+      renderer.setRenderTarget(null);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    }
 
     let disposed = false;
     let rafId = 0;
+    let dustTimer: number | null = null;
     let lastFrameTs = 0;
 
     const rt = {
       scene,
       camera,
       renderer,
+      composer,
+      n8aoPass,
+      effectPassHigh,
+      effectPassMed,
       room,
       casesGroup,
       caseTracker,
@@ -827,49 +1016,78 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       coverTexCache: new Map<string, { tex: THREE.Texture; url: string }>(),
       posterTexCache: new Map<string, { tex: THREE.Texture; url: string }>(),
       paperMat,
+      clothBumpTex,
+      headbandMat,
+      bookShadowMat,
       ribbonMat,
       insideEndpaperMat,
       pickables: [] as THREE.Mesh[],
       platePickables: [] as THREE.Mesh[],
       sharedTracker,
-      targetCamX: 0,
-      currentCamX: 0,
-      targetCamY: 1.06,
-      currentCamY: 1.06,
-      minCamY: 0.45,
-      maxCamY: 1.50,
-      camZ: 2.38,
+      maxAnisotropy,
+      slideOffsetX: 0,
+      targetCamY: 1.02,
+      currentCamY: 1.02,
+      minCamY: 0.62,
+      maxCamY: 1.48,
+      camZ: 3.45,
+      visibleSpanW: OAK_CASE_WIDTH,
       parallaxX: 0,
       parallaxY: 0,
       targetParallaxX: 0,
       targetParallaxY: 0,
+      updateFraming: (_w: number, _h: number, _spanW: number) => {},
       scheduleRender: () => {},
       markShadowsDirty: () => {
         renderer.shadowMap.needsUpdate = true;
       },
       renderCount: 0,
       slowFrames: 0,
-      quality: resolveQualityTier(uiStateRef.current.qualityMode, startAutoTier),
+      quality: startQuality,
     };
     runtimeRef.current = rt;
     renderer.domElement.dataset.quality = rt.quality;
 
-    const updateFraming = (w: number, h: number) => {
+    const updateFraming = (w: number, h: number, spanW: number) => {
       const safeW = Math.max(1, w);
       const safeH = Math.max(1, h);
       const aspect = safeW / safeH;
       camera.aspect = aspect;
+      rt.visibleSpanW = spanW;
       const isPhone = safeW < 640;
-      rt.camZ = isPhone ? Math.max(2.38, Math.min(3.15, 2.15 / Math.max(0.58, aspect))) : 2.36;
-      rt.minCamY = isPhone ? 0.56 : 0.72;
-      rt.maxCamY = isPhone ? 1.48 : 1.38;
-      rt.targetCamY = THREE.MathUtils.clamp(rt.targetCamY, rt.minCamY, rt.maxCamY);
-      rt.currentCamY = THREE.MathUtils.clamp(rt.currentCamY, rt.minCamY, rt.maxCamY);
-      room.setWideDecorVisible(safeW >= 820);
+      const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+
+      if (isPhone) {
+        // Phone: fit FULL bookcase width with a little room visible on sides; scroll vertically between rows
+        const desiredW = spanW + 0.34;
+        const zByWidth = desiredW / (2 * Math.max(0.45, aspect) * tanHalfFov);
+        rt.camZ = THREE.MathUtils.clamp(zByWidth, 2.55, ROOM_FRONT_MAX_Z - 0.35);
+        rt.minCamY = 0.62;
+        rt.maxCamY = 1.48;
+        rt.targetCamY = THREE.MathUtils.clamp(rt.targetCamY, rt.minCamY, rt.maxCamY);
+        rt.currentCamY = THREE.MathUtils.clamp(rt.currentCamY, rt.minCamY, rt.maxCamY);
+        room.setWideDecorVisible(false);
+      } else {
+        // Desktop: show the WHOLE bookcase(s) with floor and room around it!
+        const desiredH = OAK_CASE_HEIGHT + 0.56;
+        const desiredW = spanW + 1.55;
+        const zByH = desiredH / (2 * tanHalfFov);
+        const zByW = desiredW / (2 * aspect * tanHalfFov);
+        rt.camZ = THREE.MathUtils.clamp(Math.max(zByH, zByW), 3.35, ROOM_FRONT_MAX_Z - 0.30);
+        rt.minCamY = 0.90;
+        rt.maxCamY = 1.24;
+        rt.targetCamY = 1.02;
+        rt.currentCamY = 1.02;
+        room.setWideDecorVisible(safeW >= 820);
+      }
+
+      room.setBookcaseSpan(spanW);
       camera.updateProjectionMatrix();
       renderer.setSize(safeW, safeH);
+      composer?.setSize(safeW, safeH);
     };
-    updateFraming(container.clientWidth || 800, container.clientHeight || 560);
+    rt.updateFraming = updateFraming;
+    updateFraming(initW, initH, OAK_CASE_WIDTH);
 
     const tmpPos = new THREE.Vector3();
     const tmpScale = new THREE.Vector3();
@@ -888,15 +1106,8 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         hoveredId,
         reduceMotion,
       } = uiStateRef.current;
-      const lerp = reduceMotion ? 1 : 0.17;
+      const lerp = reduceMotion ? 1 : 0.18;
       let needsAnotherFrame = false;
-
-      if (Math.abs(rt.targetCamX - rt.currentCamX) > 0.001) {
-        rt.currentCamX += (rt.targetCamX - rt.currentCamX) * lerp;
-        needsAnotherFrame = true;
-      } else {
-        rt.currentCamX = rt.targetCamX;
-      }
 
       if (Math.abs(rt.targetCamY - rt.currentCamY) > 0.001) {
         rt.currentCamY += (rt.targetCamY - rt.currentCamY) * (reduceMotion ? 1 : 0.22);
@@ -905,28 +1116,46 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         rt.currentCamY = rt.targetCamY;
       }
 
-      if (Math.abs(rt.targetParallaxX - rt.parallaxX) > 0.0008 || Math.abs(rt.targetParallaxY - rt.parallaxY) > 0.0008) {
+      if (Math.abs(rt.slideOffsetX) > 0.002) {
+        rt.slideOffsetX *= reduceMotion ? 0 : 0.78;
+        if (Math.abs(rt.slideOffsetX) <= 0.002) rt.slideOffsetX = 0;
+        else needsAnotherFrame = true;
+      }
+      rt.booksGroup.position.x = rt.slideOffsetX;
+      rt.platesGroup.position.x = rt.slideOffsetX;
+
+      if (
+        Math.abs(rt.targetParallaxX - rt.parallaxX) > 0.0008 ||
+        Math.abs(rt.targetParallaxY - rt.parallaxY) > 0.0008
+      ) {
         rt.parallaxX += (rt.targetParallaxX - rt.parallaxX) * 0.12;
         rt.parallaxY += (rt.targetParallaxY - rt.parallaxY) * 0.12;
         needsAnotherFrame = true;
       }
 
-      camera.position.set(
-        rt.currentCamX + rt.parallaxX,
-        rt.currentCamY + rt.parallaxY,
-        rt.camZ,
+      // Clamp camera strictly inside the loft walls!
+      const camX = THREE.MathUtils.clamp(
+        rt.parallaxX,
+        ROOM_LEFT_WALL_X + 0.5,
+        ROOM_RIGHT_WALL_X - 0.5,
       );
-      camera.lookAt(rt.currentCamX, rt.currentCamY - 0.04, 0);
+      const camZ = THREE.MathUtils.clamp(
+        rt.camZ,
+        ROOM_BACK_WALL_Z + 0.8,
+        ROOM_FRONT_MAX_Z - 0.25,
+      );
+      camera.position.set(camX, rt.currentCamY + rt.parallaxY, camZ);
+      camera.lookAt(0, rt.currentCamY - 0.05, 0);
 
       if (rt.quality !== 'low' && needsAnotherFrame) {
         room.animateOrrery(dt);
       }
 
-      const showcaseDist = rt.camZ < 2.3 ? 0.96 : 1.08;
+      const showcaseDist = Math.min(1.32, camZ * 0.36);
       const visH = 2 * showcaseDist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       const visW = visH * camera.aspect;
-      const showcaseZ = rt.camZ - showcaseDist;
-      const showcaseY = rt.currentCamY + visH * 0.13;
+      const showcaseZ = camZ - showcaseDist;
+      const showcaseY = rt.currentCamY + visH * 0.10;
 
       for (const rec of rt.bookMap.values()) {
         const isSel = rec.item.id === selId;
@@ -944,7 +1173,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
           const maxScaleByW = (visW * 0.80) / Math.max(0.12, openSpanW);
           targetScale = Math.min(2.15, maxScaleByH, maxScaleByW);
           tmpPos.set(
-            rt.currentCamX + (isOpening ? rec.depth * targetScale * 0.25 : 0),
+            (isOpening ? rec.depth * targetScale * 0.25 : 0) - rt.slideOffsetX,
             showcaseY,
             showcaseZ,
           );
@@ -987,24 +1216,44 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       rt.renderCount++;
       renderer.domElement.dataset.renders = String(rt.renderCount);
       if (dtMs > 0) renderer.domElement.dataset.fps = String(Math.round(Math.min(120, 1000 / dtMs)));
-      renderer.render(scene, camera);
+
+      if (rt.composer && rt.quality !== 'low') {
+        renderer.toneMapping = THREE.NoToneMapping;
+        rt.composer.render();
+      } else {
+        renderer.setRenderTarget(null);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.render(scene, camera);
+      }
 
       if (needsAnotherFrame) {
-        if (dtMs > 90 && document.visibilityState === 'visible') {
+        if (dtMs > 95 && document.visibilityState === 'visible') {
           rt.slowFrames++;
-          if (rt.slowFrames >= 18) {
+          if (rt.slowFrames >= 20) {
             rt.slowFrames = 0;
             const lower = uiStateRef.current.qualityMode === 'auto' ? stepDownQuality(rt.quality) : null;
             if (lower) {
-              // Step down High -> Medium -> Low gracefully BEFORE falling back to 2D!
               rt.quality = lower;
               renderer.domElement.dataset.quality = lower;
               renderer.shadowMap.enabled = lower !== 'low';
               room.setQualityTier(lower);
+              if (rt.n8aoPass) rt.n8aoPass.configuration.halfRes = lower === 'medium';
+              if (rt.composer) {
+                if (rt.effectPassHigh) rt.composer.removePass(rt.effectPassHigh);
+                if (rt.effectPassMed) rt.composer.removePass(rt.effectPassMed);
+                if (lower === 'high' && rt.effectPassHigh) {
+                  rt.composer.addPass(rt.effectPassHigh);
+                  rt.effectPassHigh.renderToScreen = true;
+                } else if (lower === 'medium' && rt.effectPassMed) {
+                  rt.composer.addPass(rt.effectPassMed);
+                  rt.effectPassMed.renderToScreen = true;
+                }
+              }
+              renderer.setRenderTarget(null);
               rt.markShadowsDirty();
               setAutoQuality(lower);
               callbacksRef.current.onQualityDetected?.(lower);
-            } else if (dtMs > 160) {
+            } else if (dtMs > 180) {
               disposed = true;
               callbacksRef.current.onFallbackTo2D(
                 '3D view ran slowly on this device, so Deckle switched to the fast 2D shelf for this visit.',
@@ -1026,8 +1275,23 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       rafId = requestAnimationFrame(stepFrame);
     };
 
-    // Load reader-bookshelf.glb if present, otherwise build matching warm oak 3x2 bookcase
-    void loadOrBuildReaderBookcase(caseTracker).then((built) => {
+    // High-only dust animation capped at <=30 fps, paused whenever document is hidden
+    dustTimer = window.setInterval(() => {
+      if (
+        disposed ||
+        document.visibilityState !== 'visible' ||
+        rt.quality !== 'high' ||
+        !room.root.visible ||
+        uiStateRef.current.reduceMotion
+      ) {
+        return;
+      }
+      room.animateDust(0.034);
+      rt.scheduleRender();
+    }, 34);
+
+    // Load reader-bookshelf.glb ONLY if compiled in, else build warm oak bookcase — bump tick to re-clone!
+    void loadOrBuildReaderBookcase(caseTracker, maxAnisotropy).then((built) => {
       if (disposed) return;
       rt.caseTemplate = built.root;
       rt.defaultWoodMats.clear();
@@ -1036,10 +1300,11 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       rt.casesGroup.add(built.root);
       rt.caseCountRendered = 1;
       rt.markShadowsDirty();
+      setCaseLoadedTick((t) => t + 1);
       rt.scheduleRender();
     });
 
-    // Pointer interaction (books, shelf plates, lamp, wall posters, gentle parallax)
+    // Pointer interaction (books, shelf plates, lamp, wall posters, swipe pages, vertical scroll)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownBookId: string | null = null;
@@ -1077,7 +1342,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         const nx = (e.clientX - rect.left) / Math.max(1, rect.width) - 0.5;
         const ny = (e.clientY - rect.top) / Math.max(1, rect.height) - 0.5;
         rt.targetParallaxX = nx * 0.08;
-        rt.targetParallaxY = -ny * 0.05;
+        rt.targetParallaxY = -ny * 0.04;
         rt.scheduleRender();
       }
 
@@ -1107,6 +1372,20 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      const dx = e.clientX - pointerDownPos.x;
+      const dy = e.clientY - pointerDownPos.y;
+      if (
+        scrollingShelf &&
+        !pointerDownBookId &&
+        Math.abs(dx) > 65 &&
+        Math.abs(dx) > Math.abs(dy) * 1.6 &&
+        uiStateRef.current.totalPages > 1
+      ) {
+        uiStateRef.current.stepPage(dx < 0 ? 1 : -1);
+        scrollingShelf = false;
+        return;
+      }
+
       const bHits = hitList(e.clientX, e.clientY, rt.pickables);
       const bookTargetId = bHits.length > 0 ? (bHits[0].object.userData.itemId as string) : null;
       const pHits = hitList(e.clientX, e.clientY, rt.platePickables);
@@ -1207,7 +1486,10 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       cancelAnimationFrame(resizeRaf);
       resizeRaf = requestAnimationFrame(() => {
         if (!container || disposed) return;
-        updateFraming(container.clientWidth, container.clientHeight);
+        const cw = Math.max(1, container.clientWidth);
+        const ch = Math.max(1, container.clientHeight);
+        setMaxCasesPerPage(getMaxCasesForWidth(cw));
+        updateFraming(cw, ch, rt.visibleSpanW);
         rt.scheduleRender();
       });
     });
@@ -1219,6 +1501,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       disposed = true;
       cancelAnimationFrame(rafId);
       cancelAnimationFrame(resizeRaf);
+      if (dustTimer !== null) window.clearInterval(dustTimer);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
@@ -1238,6 +1521,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         URL.revokeObjectURL(url);
       }
       rt.posterTexCache.clear();
+      composer?.dispose();
       rt.platesTracker.disposeAll();
       rt.caseTracker.disposeAll();
       rt.styleDisposables.disposeAll();
@@ -1247,7 +1531,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     };
   }, []);
 
-  // Effect #2: Sync quality tier, room visibility, and shelf style in place
+  // Effect #2: Sync quality tier, room visibility, post-processing tier, and shelf style in place
   useEffect(() => {
     const rt = runtimeRef.current;
     if (!rt) return;
@@ -1256,7 +1540,21 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     rt.renderer.shadowMap.enabled = effectiveQuality !== 'low';
     rt.room.root.visible = showRoomDecorations;
     rt.room.setQualityTier(effectiveQuality);
-    rt.scene.background = new THREE.Color(shelfStyle === 'minimal' ? '#17294a' : '#cfd5da');
+    rt.scene.background = new THREE.Color(shelfStyle === 'minimal' ? '#17294a' : '#bfb4a3');
+
+    if (rt.n8aoPass) rt.n8aoPass.configuration.halfRes = effectiveQuality === 'medium';
+    if (rt.composer) {
+      if (rt.effectPassHigh) rt.composer.removePass(rt.effectPassHigh);
+      if (rt.effectPassMed) rt.composer.removePass(rt.effectPassMed);
+      if (effectiveQuality === 'high' && rt.effectPassHigh) {
+        rt.composer.addPass(rt.effectPassHigh);
+        rt.effectPassHigh.renderToScreen = true;
+      } else if (effectiveQuality === 'medium' && rt.effectPassMed) {
+        rt.composer.addPass(rt.effectPassMed);
+        rt.effectPassMed.renderToScreen = true;
+      }
+    }
+    rt.renderer.setRenderTarget(null);
 
     rt.styleDisposables.disposeAll();
     rt.casesGroup.traverse((node) => {
@@ -1278,7 +1576,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     rt.scheduleRender();
   }, [shelfStyle, showRoomDecorations, effectiveQuality]);
 
-  // Effect #3: Load custom user-uploaded wall poster images from IndexedDB
+  // Effect #3: Load custom user-uploaded wall poster images with max anisotropy
   useEffect(() => {
     const rt = runtimeRef.current;
     if (!rt) return;
@@ -1306,7 +1604,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
             return;
           }
           tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 4;
+          tex.anisotropy = rt.maxAnisotropy;
           rt.posterTexCache.set(key, { tex, url });
           rt.room.setPosterTexture(slot.id, tex);
           rt.scheduleRender();
@@ -1328,13 +1626,13 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       if (rec && !rec.detailsLoaded) {
         rec.detailsLoaded = true;
         const prog = progressMap.get(rec.item.progressKey);
-        const backTex = createBackCoverTexture(rec.tracker, rec.item, prog);
+        const backTex = createBackCoverTexture(rec.tracker, rec.item, prog, rt.maxAnisotropy);
         rec.backMat.map = backTex;
         rec.backMat.color.setHex(0xffffff);
         rec.backMat.needsUpdate = true;
 
         if (!rec.item.coverBlobKey) {
-          const insideTex = createFallbackInsidePageTexture(rec.tracker, rec.item);
+          const insideTex = createFallbackInsidePageTexture(rec.tracker, rec.item, rt.maxAnisotropy);
           rec.insidePageMat.map = insideTex;
           rec.insidePageMat.needsUpdate = true;
         }
@@ -1343,30 +1641,52 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     rt.scheduleRender();
   }, [selectedId, showBack, openingId, progressMap]);
 
-  // Effect #5: Clone side-by-side oak bookcases when full & diff ONLY changed books + shelf plates
+  // Effect #5: Clone wall-bounded bookcases on template load & render ONLY visible shelf page + ±1 cover preload
   useEffect(() => {
     const rt = runtimeRef.current;
     if (!rt) return;
     let cancelled = false;
     const texLoader = new THREE.TextureLoader();
 
-    // Ensure exact number of side-by-side oak bookcases exist inside the loft
-    if (rt.caseTemplate && rt.caseCountRendered !== layout.caseCount) {
+    // Update room framing & flanking decor for exact bookcase count on current shelf page
+    const cw = Math.max(1, containerRef.current?.clientWidth || window.innerWidth);
+    const ch = Math.max(1, containerRef.current?.clientHeight || 560);
+    rt.updateFraming(cw, ch, visibleSpanW);
+
+    // Slide books smoothly when moving between shelf pages (room stays completely still!)
+    if (prevPageIdxRef.current !== clampedPageIdx && !uiStateRef.current.reduceMotion) {
+      const dir = clampedPageIdx > prevPageIdxRef.current ? 1 : -1;
+      rt.slideOffsetX = dir * Math.min(2.2, visibleSpanW * 0.55);
+    }
+    prevPageIdxRef.current = clampedPageIdx;
+
+    // Fix floating books bug: re-clone immediately once `caseTemplate` finishes loading!
+    if (rt.caseTemplate && rt.caseCountRendered !== casesOnPage) {
       rt.casesGroup.clear();
-      for (let i = 0; i < layout.caseCount; i++) {
-        const clone = i === 0 ? rt.caseTemplate : rt.caseTemplate.clone(true);
-        clone.position.set(i * CASE_STRIDE, 0, 0);
+      for (let localIdx = 0; localIdx < casesOnPage; localIdx++) {
+        const clone = localIdx === 0 ? rt.caseTemplate : rt.caseTemplate.clone(true);
+        const cx = (localIdx - (casesOnPage - 1) / 2) * CASE_STRIDE;
+        clone.position.set(cx, 0, 0);
         rt.casesGroup.add(clone);
       }
-      rt.caseCountRendered = layout.caseCount;
+      rt.caseCountRendered = casesOnPage;
       rt.markShadowsDirty();
+    } else if (rt.caseTemplate) {
+      // Ensure centered positions stay exact even if count didn't change
+      rt.casesGroup.children.forEach((child, localIdx) => {
+        const cx = (localIdx - (casesOnPage - 1) / 2) * CASE_STRIDE;
+        child.position.set(cx, 0, 0);
+      });
     }
 
-    // Rebuild shelf front-edge label plates only when changed
-    const nextPlatesSig = layout.bays
+    // Filter bays & books to ONLY the active shelf page
+    const pageBays = layout.bays.filter(
+      (b) => b.caseIndex >= startCaseIdx && b.caseIndex < endCaseIdx && b.showLabel,
+    );
+    const nextPlatesSig = pageBays
       .map(
         (b) =>
-          `${b.caseIndex}:${b.comp.index}:${b.shelfId}:${b.label}:${b.bookCount}:${editingShelfId === b.shelfId ? 1 : 0}`,
+          `${b.caseIndex - startCaseIdx}:${b.comp.index}:${b.shelfId}:${b.label}:${b.bookCount}:${editingShelfId === b.shelfId ? 1 : 0}:${casesOnPage}`,
       )
       .join('|');
     if (nextPlatesSig !== rt.lastPlatesSig) {
@@ -1375,20 +1695,25 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       rt.platesTracker.disposeAll();
       rt.platePickables.length = 0;
 
-      for (const b of layout.bays) {
+      for (const b of pageBays) {
+        const localCaseIdx = b.caseIndex - startCaseIdx;
+        const caseCenterX = (localCaseIdx - (casesOnPage - 1) / 2) * CASE_STRIDE;
         const plateTex = createShelfPlateTexture(
           rt.platesTracker,
           b.label,
           b.bookCount,
           editingShelfId === b.shelfId,
+          rt.maxAnisotropy,
         );
         const plateFrontMat = rt.platesTracker.track(
-          new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.48, metalness: 0.14 }),
+          new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.44, metalness: 0.14 }),
         );
         const plateEdgeMat = rt.platesTracker.track(
-          new THREE.MeshStandardMaterial({ color: '#8f6c43', roughness: 0.42, metalness: 0.42 }),
+          new THREE.MeshStandardMaterial({ color: '#8f6c43', roughness: 0.42, metalness: 0.44 }),
         );
-        const plateGeo = rt.platesTracker.track(new THREE.BoxGeometry(b.comp.plateW, 0.026, 0.01));
+        const plateGeo = rt.platesTracker.track(
+          new THREE.BoxGeometry(Math.min(b.comp.maxX - b.comp.minX - 0.04, b.comp.plateW * 1.18), 0.032, 0.011),
+        );
         const plate = new THREE.Mesh(plateGeo, [
           plateEdgeMat,
           plateEdgeMat,
@@ -1397,18 +1722,22 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
           plateFrontMat,
           plateEdgeMat,
         ]);
-        const cx = b.caseIndex * CASE_STRIDE + (b.comp.minX + b.comp.maxX) / 2;
-        plate.position.set(cx, b.comp.plateY, b.comp.frontZ + 0.005);
+        const cx = caseCenterX + (b.comp.minX + b.comp.maxX) / 2;
+        plate.position.set(cx, b.comp.plateY, b.comp.frontZ + 0.006);
         plate.userData.shelfId = b.shelfId;
         rt.platesGroup.add(plate);
         rt.platePickables.push(plate);
       }
     }
 
-    let sceneChanged = false;
+    const visibleBooks = layout.books.filter(
+      (b) => b.caseIndex >= startCaseIdx && b.caseIndex < endCaseIdx,
+    );
+    const allowBookShadows = visibleBooks.length <= 80 && rt.quality !== 'low';
     const nextById = new Map<string, PlacedBook>();
-    for (const pb of layout.books) nextById.set(pb.item.id, pb);
+    for (const pb of visibleBooks) nextById.set(pb.item.id, pb);
 
+    let sceneChanged = false;
     for (const [id, rec] of Array.from(rt.bookMap.entries())) {
       const desired = nextById.get(id);
       if (!desired || desired.signature !== rec.signature) {
@@ -1417,22 +1746,31 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         rt.bookMap.delete(id);
         sceneChanged = true;
       } else {
-        if (!rec.homePos.equals(desired.homePos) || rec.homeRotZ !== desired.homeRotZ) {
+        const localCaseIdx = desired.caseIndex - startCaseIdx;
+        const caseCenterX = (localCaseIdx - (casesOnPage - 1) / 2) * CASE_STRIDE;
+        const nextHome = new THREE.Vector3(caseCenterX + desired.localX, desired.y, desired.z);
+        if (!rec.homePos.equals(nextHome) || rec.homeRotZ !== desired.homeRotZ) {
           sceneChanged = true;
         }
-        rec.homePos.copy(desired.homePos);
+        rec.homePos.copy(nextHome);
         rec.homeRotZ = desired.homeRotZ;
+        rec.caseIndex = desired.caseIndex;
+        rec.comp = desired.comp;
         rec.item = desired.item;
       }
     }
 
-    for (const pb of layout.books) {
+    for (const pb of visibleBooks) {
       if (rt.bookMap.has(pb.item.id)) continue;
       sceneChanged = true;
 
+      const localCaseIdx = pb.caseIndex - startCaseIdx;
+      const caseCenterX = (localCaseIdx - (casesOnPage - 1) / 2) * CASE_STRIDE;
+      const homePos = new THREE.Vector3(caseCenterX + pb.localX, pb.y, pb.z);
+
       const tracker = createDisposableTracker();
       const group = new THREE.Group();
-      group.position.copy(pb.homePos);
+      group.position.copy(homePos);
       group.rotation.z = pb.homeRotZ;
 
       const { width: thickness, height, depth, item } = pb;
@@ -1443,18 +1781,42 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       const innerD = depth - overhang;
 
       const coverEdgeMat = tracker.track(
-        new THREE.MeshStandardMaterial({ color: item.spineColor || '#4d3b2d', roughness: 0.72 }),
+        new THREE.MeshStandardMaterial({
+          color: item.spineColor || '#4d3b2d',
+          roughness: 0.72,
+          bumpMap: rt.clothBumpTex,
+          bumpScale: 0.0018,
+        }),
       );
 
+      // Paper page block
       const blockMesh = new THREE.Mesh(
         tracker.track(new THREE.BoxGeometry(innerT, innerH, innerD)),
         rt.paperMat,
       );
       blockMesh.position.set(0, 0, -overhang / 2);
-      blockMesh.castShadow = !item.importPending;
+      blockMesh.castShadow = allowBookShadows && !item.importPending;
       blockMesh.receiveShadow = true;
       group.add(blockMesh);
 
+      // Subtle woven headbands at top and bottom edge of the spine-block junction
+      const hbGeo = tracker.track(new THREE.BoxGeometry(innerT * 0.96, 0.0055, 0.009));
+      const hbTop = new THREE.Mesh(hbGeo, rt.headbandMat);
+      hbTop.position.set(0, innerH / 2 - 0.002, depth / 2 - 0.009);
+      const hbBot = new THREE.Mesh(hbGeo, rt.headbandMat);
+      hbBot.position.set(0, -innerH / 2 + 0.002, depth / 2 - 0.009);
+      group.add(hbTop, hbBot);
+
+      // Soft contact shadow directly under book on shelf plank
+      const contactSh = new THREE.Mesh(
+        tracker.track(new THREE.PlaneGeometry(thickness + 0.022, depth + 0.024)),
+        rt.bookShadowMat,
+      );
+      contactSh.rotation.x = -Math.PI / 2;
+      contactSh.position.set(0, -height / 2 + 0.0014, 0.004);
+      group.add(contactSh);
+
+      // First inside page visible when opening
       const insidePageMat = tracker.track(
         new THREE.MeshStandardMaterial({ color: '#ede9dd', roughness: 0.9 }),
       );
@@ -1466,12 +1828,15 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       insidePageMesh.rotation.y = Math.PI / 2;
       group.add(insidePageMesh);
 
+      // Rounded cloth/paper-grained spine
       const spineMat = item.importPending
         ? coverEdgeMat
         : tracker.track(
             new THREE.MeshStandardMaterial({
-              map: createSpineTexture(tracker, item, spineStyle),
-              roughness: spineStyle === 'textured' ? 0.85 : 0.62,
+              map: createSpineTexture(tracker, item, spineStyle, rt.maxAnisotropy),
+              bumpMap: rt.clothBumpTex,
+              bumpScale: spineStyle === 'textured' ? 0.003 : 0.0014,
+              roughness: spineStyle === 'textured' ? 0.86 : 0.62,
             }),
           );
       const spineRadius = thickness / 2;
@@ -1482,8 +1847,8 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         [spineMat, coverEdgeMat, coverEdgeMat],
       );
       spineMesh.position.set(0, 0, depth / 2 - spineRadius * 0.35);
-      spineMesh.scale.set(1, 1, 0.55);
-      spineMesh.castShadow = !item.importPending;
+      spineMesh.scale.set(1, 1, 0.56);
+      spineMesh.castShadow = allowBookShadows && !item.importPending;
       spineMesh.receiveShadow = true;
       group.add(spineMesh);
 
@@ -1495,7 +1860,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         [rt.insideEndpaperMat, backMat, coverEdgeMat, coverEdgeMat, coverEdgeMat, coverEdgeMat],
       );
       backBoard.position.set(-thickness / 2 + boardT / 2, 0, 0);
-      backBoard.castShadow = !item.importPending;
+      backBoard.castShadow = allowBookShadows && !item.importPending;
       backBoard.receiveShadow = true;
       group.add(backBoard);
 
@@ -1512,7 +1877,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         [frontMat, rt.insideEndpaperMat, coverEdgeMat, coverEdgeMat, coverEdgeMat, coverEdgeMat],
       );
       frontBoard.position.set(0, 0, -depth / 2);
-      frontBoard.castShadow = !item.importPending;
+      frontBoard.castShadow = allowBookShadows && !item.importPending;
       frontBoard.receiveShadow = true;
       frontPivot.add(frontBoard);
       group.add(frontPivot);
@@ -1546,11 +1911,13 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
         backMat,
         insidePageMat,
         detailsLoaded: false,
-        homePos: pb.homePos.clone(),
+        homePos,
         homeRotZ: pb.homeRotZ,
         width: thickness,
         height,
         depth,
+        caseIndex: pb.caseIndex,
+        comp: pb.comp,
         hitMesh,
         tracker,
       });
@@ -1575,7 +1942,7 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
                 return;
               }
               tex.colorSpace = THREE.SRGBColorSpace;
-              tex.anisotropy = 4;
+              tex.anisotropy = rt.maxAnisotropy;
               rt.coverTexCache.set(cKey, { tex, url });
               frontMat.map = tex;
               frontMat.color.setHex(0xffffff);
@@ -1589,6 +1956,85 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
       }
     }
 
+    // Preload covers ONLY for adjacent (±1) shelf pages and trim distant cache
+    const adjStart = Math.max(0, (clampedPageIdx - 1) * maxCasesPerPage);
+    const adjEnd = Math.min(layout.caseCount, (clampedPageIdx + 2) * maxCasesPerPage);
+    const activeCoverKeys = new Set<string>();
+    for (const pb of layout.books) {
+      if (pb.caseIndex >= adjStart && pb.caseIndex < adjEnd && pb.item.coverBlobKey) {
+        activeCoverKeys.add(pb.item.coverBlobKey);
+      }
+    }
+    if (rt.coverTexCache.size > MAX_COVER_TEX_CACHE) {
+      for (const [k, entry] of Array.from(rt.coverTexCache.entries())) {
+        if (rt.coverTexCache.size <= MAX_COVER_TEX_CACHE) break;
+        if (!activeCoverKeys.has(k)) {
+          entry.tex.dispose();
+          URL.revokeObjectURL(entry.url);
+          rt.coverTexCache.delete(k);
+        }
+      }
+    }
+    for (const pb of layout.books) {
+      if (pb.caseIndex >= startCaseIdx && pb.caseIndex < endCaseIdx) continue;
+      if (pb.caseIndex < adjStart || pb.caseIndex >= adjEnd) continue;
+      const cKey = pb.item.coverBlobKey;
+      if (!cKey || rt.coverTexCache.has(cKey)) continue;
+      void readFileBlob(cKey).then((blob) => {
+        if (cancelled || !blob || !runtimeRef.current || rt.coverTexCache.has(cKey)) return;
+        const url = URL.createObjectURL(blob);
+        texLoader.load(url, (tex) => {
+          if (cancelled || !runtimeRef.current || rt.coverTexCache.has(cKey)) {
+            tex.dispose();
+            URL.revokeObjectURL(url);
+            return;
+          }
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = rt.maxAnisotropy;
+          rt.coverTexCache.set(cKey, { tex, url });
+          rt.renderer.domElement.dataset.coversLoaded = String(rt.coverTexCache.size);
+        });
+      });
+    }
+
+    // Verify mathematical bounds for diagnostics & tests: zero books outside compartment wood or room walls
+    let outOfBounds = 0;
+    for (const pb of visibleBooks) {
+      const localCaseIdx = pb.caseIndex - startCaseIdx;
+      const caseCenterX = (localCaseIdx - (casesOnPage - 1) / 2) * CASE_STRIDE;
+      const leftEdge = pb.localX - pb.width / 2;
+      const rightEdge = pb.localX + pb.width / 2;
+      const bottomEdge = pb.y - pb.height / 2;
+      const topEdge = pb.y + pb.height / 2;
+      const backEdge = pb.z - pb.depth / 2;
+      const frontEdge = pb.z + pb.depth / 2;
+      const worldLeft = caseCenterX + leftEdge;
+      const worldRight = caseCenterX + rightEdge;
+
+      if (
+        leftEdge < pb.comp.minX - 0.002 ||
+        rightEdge > pb.comp.maxX + 0.002 ||
+        bottomEdge < pb.comp.floorY - 0.002 ||
+        topEdge > pb.comp.floorY + pb.comp.innerHeight + 0.002 ||
+        backEdge < pb.comp.backZ - 0.002 ||
+        frontEdge > pb.comp.frontZ + 0.002 ||
+        worldLeft < ROOM_LEFT_WALL_X ||
+        worldRight > ROOM_RIGHT_WALL_X
+      ) {
+        outOfBounds++;
+      }
+    }
+    const ds = rt.renderer.domElement.dataset;
+    ds.shelfPage = String(clampedPageIdx + 1);
+    ds.totalPages = String(totalPages);
+    ds.casesOnPage = String(casesOnPage);
+    ds.totalCases = String(layout.caseCount);
+    ds.visibleBooks = String(visibleBooks.length);
+    ds.outOfBounds = String(outOfBounds);
+    ds.plates = String(pageBays.length);
+    ds.coversLoaded = String(rt.coverTexCache.size);
+    ds.hasCases = String(rt.caseCountRendered);
+
     rt.pickables.length = 0;
     for (const rec of rt.bookMap.values()) rt.pickables.push(rec.hitMesh);
     if (sceneChanged) rt.markShadowsDirty();
@@ -1597,7 +2043,20 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [layout, spineStyle, progressMap, editingShelfId]);
+  }, [
+    layout,
+    spineStyle,
+    progressMap,
+    editingShelfId,
+    clampedPageIdx,
+    startCaseIdx,
+    endCaseIdx,
+    casesOnPage,
+    visibleSpanW,
+    totalPages,
+    maxCasesPerPage,
+    caseLoadedTick,
+  ]);
 
   const handleUploadPoster = async (file: File) => {
     if (!editingPosterSlot) return;
@@ -1838,31 +2297,31 @@ export const Bookshelf3D: React.FC<Bookshelf3DProps> = ({
             >
               <ArrowDown size={15} />
             </button>
-            <span>Tap book, lamp, frame, or label</span>
+            <span className="shelf3d-hint-text">Tap book, lamp, frame, or label</span>
           </div>
 
-          {totalCases > 1 && (
-            <div className="shelf3d-pill">
+          {totalPages > 1 && (
+            <div className="shelf3d-pill" aria-label="Shelf pages" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
               <button
                 type="button"
                 className="icon-btn"
                 style={{ width: 28, height: 28 }}
-                disabled={clampedCaseIdx === 0}
-                onClick={() => setActiveCaseIdx((p) => Math.max(0, p - 1))}
-                aria-label="Previous bookcase"
+                disabled={clampedPageIdx === 0}
+                onClick={() => setActivePageIdx((p) => Math.max(0, p - 1))}
+                aria-label="Previous shelf page"
               >
                 <ChevronLeft size={16} />
               </button>
               <span>
-                Case {clampedCaseIdx + 1} of {totalCases}
+                Shelf {clampedPageIdx + 1} of {totalPages}
               </span>
               <button
                 type="button"
                 className="icon-btn"
                 style={{ width: 28, height: 28 }}
-                disabled={clampedCaseIdx >= totalCases - 1}
-                onClick={() => setActiveCaseIdx((p) => Math.min(totalCases - 1, p + 1))}
-                aria-label="Next bookcase"
+                disabled={clampedPageIdx >= totalPages - 1}
+                onClick={() => setActivePageIdx((p) => Math.min(totalPages - 1, p + 1))}
+                aria-label="Next shelf page"
               >
                 <ChevronRight size={16} />
               </button>

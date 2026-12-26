@@ -37,6 +37,7 @@ import {
   putProgress,
   putSeriesOverride,
   requestPersistentStorage,
+  saveDirHandle,
   saveSettings,
   saveStats,
 } from './core/storage';
@@ -48,6 +49,8 @@ import {
 } from './core/shelfUtils';
 import { installDemoLibrary } from './core/demoLibrary';
 import { importFilesBatch, importLooseImageSet, importSingleFile } from './core/importer';
+import { scanDirectoryHandle } from './core/freeUpSpace';
+import { detectFormatBySignature } from './core/formatDetection';
 import { detectPlatformCapabilities, isImageLikeBatch } from './core/platform';
 import {
   addCloudFileToLibrary,
@@ -58,7 +61,7 @@ import {
 import { DropboxProvider } from './cloud/DropboxProvider';
 import { OneDriveProvider } from './cloud/OneDriveProvider';
 import { LibraryView } from './components/LibraryView';
-import { ImportModal } from './components/ImportModal';
+import { ImportModal, type ImportQueueEntry } from './components/ImportModal';
 import { BookDetailsModal } from './components/BookDetailsModal';
 import { SettingsView } from './components/SettingsView';
 import { ReaderView } from './components/ReaderView';
@@ -99,6 +102,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailsItem, setDetailsItem] = useState<LibraryItem | null>(null);
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
+  const [ephemeralFile, setEphemeralFile] = useState<File | null>(null);
   const [readerSubOpen, setReaderSubOpen] = useState(false);
   const [shelfSubOpen, setShelfSubOpen] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
@@ -239,7 +243,7 @@ export function App() {
   // Non-blocking background import queue with instant placeholder shelf appearance & cancel button
   const startBatchImport = useCallback(
     async (
-      entries: Array<{ file: File; handle?: FileSystemFileHandle }>,
+      entries: ImportQueueEntry[],
       opts: { linkOnly?: boolean; asImageFolderName?: string } = {},
     ) => {
       if (entries.length === 0) return;
@@ -396,7 +400,50 @@ export function App() {
     }
   }, [settings]);
 
-  // Drag and drop anywhere on the window
+  const handleReadOnce = useCallback(async (file: File) => {
+    const header = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+    const sig = detectFormatBySignature(header, file.name);
+    if (sig.isKnownUnsupported || sig.format === 'unknown') {
+      notify('warn', sig.unsupportedReason || 'Deckle does not recognize this file type.');
+      return;
+    }
+    const id = `once-${Date.now()}`;
+    const now = Date.now();
+    const tempItem: LibraryItem = {
+      id,
+      progressKey: `ephemeral:${id}`,
+      title: file.name.replace(/\.[^.]+$/, ''),
+      series: file.name.replace(/\.[^.]+$/, ''),
+      seriesKey: id,
+      fileName: file.name,
+      fileSize: file.size,
+      format: sig.format,
+      detectionConfidence: sig.confidence,
+      detectionReason: 'Opened once without adding to your shelf.',
+      isHeuristic: false,
+      section: sig.format === 'pdf' ? 'documents' : sig.format === 'epub' || sig.format === 'txt' ? 'books' : 'comics',
+      sectionManualOverride: false,
+      isManga: false,
+      isWebtoon: false,
+      defaultDirection: 'ltr',
+      pageCount: 1,
+      coverPageIndex: 0,
+      spineColor: '#17294a',
+      accentColor: '#c7a9f2',
+      hasCover: false,
+      sourceKind: 'ephemeral',
+      offlineState: 'available-offline',
+      blobStorage: 'none',
+      collectionIds: [],
+      tags: [],
+      addedAt: now,
+      lastAccessAt: now,
+    };
+    setEphemeralFile(file);
+    setActiveItem(tempItem);
+  }, [notify]);
+
+  // Drag and drop anywhere on the window (uses getAsFileSystemHandle when supported to avoid copies)
   useEffect(() => {
     const onDragEnter = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes('Files')) return;
@@ -413,14 +460,57 @@ export function App() {
       dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
       if (dragDepthRef.current === 0) setGlobalDrag(false);
     };
-    const onDrop = (e: DragEvent) => {
-      if (!e.dataTransfer?.files?.length) return;
+    const onDrop = async (e: DragEvent) => {
+      if (!e.dataTransfer?.files?.length && !e.dataTransfer?.items?.length) return;
       e.preventDefault();
       dragDepthRef.current = 0;
       setGlobalDrag(false);
       if (importOpen) return;
-      const dropped = Array.from(e.dataTransfer.files);
-      void startBatchImport(dropped.map((file) => ({ file })));
+
+      const caps = detectPlatformCapabilities();
+      const dtItems = Array.from(e.dataTransfer.items ?? []);
+      const entries: ImportQueueEntry[] = [];
+      let gotHandle = false;
+
+      if (caps.hasFileSystemAccess) {
+        for (const dtItem of dtItems) {
+          const getHandle = (
+            dtItem as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
+          ).getAsFileSystemHandle;
+          if (typeof getHandle !== 'function') continue;
+          try {
+            const handle = await getHandle.call(dtItem);
+            if (handle?.kind === 'directory') {
+              gotHandle = true;
+              const dirHandle = handle as FileSystemDirectoryHandle;
+              const dirKey = `dir-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              await saveDirHandle(dirKey, dirHandle.name, dirHandle);
+              const scanned = await scanDirectoryHandle(dirHandle);
+              for (const s of scanned) {
+                entries.push({
+                  file: s.file,
+                  handle: s.handle,
+                  dirHandleKey: dirKey,
+                  relativePath: s.relativePath,
+                });
+              }
+            } else if (handle?.kind === 'file') {
+              gotHandle = true;
+              const fh = handle as FileSystemFileHandle;
+              entries.push({ file: await fh.getFile(), handle: fh });
+            }
+          } catch {
+            // Fall through to File fallback
+          }
+        }
+      }
+
+      if (!gotHandle || entries.length === 0) {
+        const dropped = Array.from(e.dataTransfer.files);
+        if (dropped.length > 0) void startBatchImport(dropped.map((file) => ({ file })), { linkOnly: false });
+        return;
+      }
+      void startBatchImport(entries, { linkOnly: caps.hasFileSystemAccess });
     };
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
@@ -772,6 +862,7 @@ export function App() {
           watchedFolders={watchedFolders}
           initialTab={importOpen}
           onStartBatch={(entries, opts) => void startBatchImport(entries, opts)}
+          onReadOnce={(file) => void handleReadOnce(file)}
           onItemsAdded={(added) => {
             setItems((prev) => {
               const map = new Map(prev.map((x) => [x.id, x]));
@@ -835,6 +926,10 @@ export function App() {
           stats={stats}
           items={items}
           onUpdateSettings={handleUpdateSettings}
+          onItemsUpdated={(updatedList) => {
+            const byId = new Map(updatedList.map((u) => [u.id, u]));
+            setItems((prev) => prev.map((it) => byId.get(it.id) ?? it));
+          }}
           onBackupRestored={reloadAll}
           onCloudUnlinked={async () => reloadAll()}
           onNotify={notify}
@@ -845,6 +940,7 @@ export function App() {
       {activeItem && (
         <ReaderView
           item={activeItem}
+          ephemeralFile={ephemeralFile}
           allItems={items}
           initialProgress={progressMap.get(activeItem.progressKey)}
           bookmarks={bookmarks}
@@ -874,7 +970,10 @@ export function App() {
             readerBackRef.current = fn;
           }}
           onSubOverlayChange={setReaderSubOpen}
-          onClose={() => setActiveItem(null)}
+          onClose={() => {
+            setActiveItem(null);
+            setEphemeralFile(null);
+          }}
         />
       )}
 

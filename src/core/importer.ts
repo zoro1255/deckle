@@ -4,8 +4,10 @@ import type {
   FormatType,
   LibraryItem,
   SeriesOverride,
+  SourceFolderStatus,
 } from '../types/library';
 import { pickAutoShelfId } from './shelfUtils';
+import { extractFolderFromRelativePath } from './librarySearch';
 import {
   classifyLibraryItem,
   detectFormatBySignature,
@@ -53,6 +55,9 @@ export interface ImportOptions {
   fsHandle?: FileSystemFileHandle;
   dirHandleKey?: string;
   relativePath?: string;
+  sourceFolder?: string;
+  sourceRelativePath?: string;
+  sourceFolderStatus?: SourceFolderStatus;
   linkOnly?: boolean;
   signal?: AbortSignal;
   /** Called immediately when the placeholder book appears on the shelf (before cover/details finish). */
@@ -89,6 +94,9 @@ export async function importSingleFile(
     fsHandle,
     dirHandleKey,
     relativePath,
+    sourceFolder,
+    sourceRelativePath,
+    sourceFolderStatus,
     linkOnly,
     signal,
     onItemAppeared,
@@ -414,6 +422,12 @@ export async function importSingleFile(
       ? pickAutoShelfId({ section: autoSection, isManga: autoIsManga }, opts.shelves)
       : undefined;
 
+  const resolvedSourceRel = sourceRelativePath ?? relativePath;
+  const resolvedSourceFolder =
+    sourceFolder?.trim() || extractFolderFromRelativePath(resolvedSourceRel) || undefined;
+  const resolvedFolderStatus: SourceFolderStatus =
+    sourceFolderStatus ?? (resolvedSourceFolder ? 'recorded' : 'not-shared-by-browser');
+
   const finalItem: LibraryItem = {
     ...placeholder,
     title,
@@ -446,6 +460,9 @@ export async function importSingleFile(
     fsHandleKey,
     dirHandleKey: linkOnly && dirHandleKey && relativePath ? dirHandleKey : undefined,
     relativePath: linkOnly && dirHandleKey && relativePath ? relativePath : undefined,
+    sourceFolder: resolvedSourceFolder,
+    sourceRelativePath: resolvedSourceRel,
+    sourceFolderStatus: resolvedFolderStatus,
     comicInfo,
   };
 
@@ -478,6 +495,9 @@ export async function importFilesBatch(
     handle?: FileSystemFileHandle;
     dirHandleKey?: string;
     relativePath?: string;
+    sourceFolder?: string;
+    sourceRelativePath?: string;
+    sourceFolderStatus?: SourceFolderStatus;
   }>,
   opts: ImportOptions & {
     linkOnly?: boolean;
@@ -497,7 +517,15 @@ export async function importFilesBatch(
       if (opts.signal?.aborted) break;
       const idx = cursor++;
       if (idx >= total) break;
-      const { file, handle, dirHandleKey, relativePath } = entries[idx];
+      const {
+        file,
+        handle,
+        dirHandleKey,
+        relativePath,
+        sourceFolder,
+        sourceRelativePath,
+        sourceFolderStatus,
+      } = entries[idx];
       opts.onBatchProgress?.(finished + 1, total, file.name);
       const canLink = Boolean(opts.linkOnly && (handle || (dirHandleKey && relativePath)));
       const res = await importSingleFile(file, {
@@ -506,6 +534,9 @@ export async function importFilesBatch(
         fsHandle: handle,
         dirHandleKey,
         relativePath,
+        sourceFolder,
+        sourceRelativePath,
+        sourceFolderStatus,
         linkOnly: canLink,
       });
       results[idx] = res;
@@ -531,6 +562,11 @@ export async function importLooseImageSet(
   files: File[],
   folderName: string,
   onProgress?: (label: string, fraction: number) => void,
+  sourceFolderMeta?: {
+    sourceFolder?: string;
+    sourceRelativePath?: string;
+    sourceFolderStatus?: SourceFolderStatus;
+  },
 ): Promise<ImportOutcome> {
   const t0 = performance.now();
   const images = files
@@ -595,6 +631,9 @@ export async function importLooseImageSet(
     accentColor: palette.accent,
     hasCover: true,
     sourceKind: 'local',
+    sourceFolder: sourceFolderMeta?.sourceFolder ?? folderName,
+    sourceRelativePath: sourceFolderMeta?.sourceRelativePath ?? folderName,
+    sourceFolderStatus: sourceFolderMeta?.sourceFolderStatus ?? 'recorded',
     offlineState: 'available-offline',
     blobStorage: 'idb',
     imageBlobKeys: blobKeys,

@@ -53,7 +53,9 @@ export async function addCloudFileToLibrary(
   file: CloudFile,
   existingItems: LibraryItem[],
   shelves?: Collection[],
+  folderName?: string,
 ): Promise<LibraryItem> {
+  const resolvedFolder = folderName?.trim() || file.folderName?.trim() || undefined;
   const progressKey = makeCloudProgressKey(file.providerId, file.id);
   const existing = existingItems.find((it) => it.progressKey === progressKey);
   if (existing) {
@@ -63,8 +65,11 @@ export async function addCloudFileToLibrary(
       title: existing.title || file.name,
       fileName: file.name,
       fileSize: file.sizeBytes ?? existing.fileSize,
+      sourceFolder: resolvedFolder ?? existing.sourceFolder,
+      sourceFolderStatus: resolvedFolder ? 'cloud' : existing.sourceFolderStatus ?? 'cloud',
       cloudRef: {
         ...existing.cloudRef!,
+        folderName: resolvedFolder ?? existing.cloudRef?.folderName,
         modifiedTime: file.modifiedTime ?? existing.cloudRef?.modifiedTime,
         checksum: file.checksum ?? existing.cloudRef?.checksum,
         sizeBytes: file.sizeBytes ?? existing.cloudRef?.sizeBytes,
@@ -122,12 +127,15 @@ export async function addCloudFileToLibrary(
     accentColor: palette.accent,
     hasCover: false,
     sourceKind: 'cloud',
+    sourceFolder: resolvedFolder,
+    sourceFolderStatus: 'cloud',
     offlineState: 'cloud-only',
     blobStorage: 'none',
     cloudRef: {
       providerId: file.providerId,
       accountId: file.accountId,
       fileId: file.id,
+      folderName: resolvedFolder,
       modifiedTime: file.modifiedTime,
       checksum: file.checksum,
       sizeBytes: file.sizeBytes,

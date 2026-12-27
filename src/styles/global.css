@@ -10,6 +10,9 @@ html {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
+  overflow-x: clip;
+  scrollbar-color: var(--border-strong) var(--bg);
+  caret-color: var(--accent);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
@@ -19,11 +22,15 @@ body {
   min-height: 100%;
   background: var(--bg);
   color: var(--text);
-  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 #root {
-  min-height: 100vh;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -83,12 +90,12 @@ button {
   scroll-behavior: auto !important;
 }
 
-/* Compact, predictable buttons */
+/* Compact, predictable controls */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 36px;
   padding: 0 var(--s3);
   border-radius: var(--radius-sm);
@@ -106,6 +113,10 @@ button {
   border-color: var(--border-strong);
 }
 
+.btn:active:not(:disabled) {
+  background: var(--bg-elev);
+}
+
 .btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
@@ -119,8 +130,8 @@ button {
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, #000);
-  border-color: color-mix(in srgb, var(--accent) 88%, #000);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btn-ghost {
@@ -159,27 +170,31 @@ button {
   border-color: var(--border);
 }
 
+.icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
 .icon-btn.active {
   background: var(--accent-soft);
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
-/* Labels */
+/* Labels (sentence case, untracked per Hallmark Floor 67) */
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
+  gap: var(--s1);
+  padding: var(--s1) var(--s2);
   border-radius: var(--radius-sm);
-  font-size: 0.72rem;
-  font-weight: 600;
+  font-size: 0.74rem;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
   background: var(--bg-elev);
   color: var(--text-muted);
   border: 1px solid var(--border);
-  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .badge-accent {
@@ -212,21 +227,21 @@ button {
 .textarea {
   width: 100%;
   min-height: 36px;
-  padding: 6px var(--s3);
+  padding: var(--s2) var(--s3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-elev);
   color: var(--text);
-  outline: none;
 }
 
-.input:focus,
-.select:focus,
-.textarea:focus {
-  border-color: var(--accent);
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
 }
 
-/* Dialogs — flat, crisp borders, no blur */
+/* Dialogs */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -286,7 +301,7 @@ button {
   background: var(--bg-elev);
 }
 
-/* Messages (top-right below header so modal buttons stay clear) */
+/* Messages */
 .toast-host {
   position: fixed;
   right: max(var(--s4), var(--safe-right));
@@ -295,7 +310,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: var(--s2);
-  max-width: min(380px, calc(100vw - 32px));
+  max-width: min(380px, calc(100% - 32px));
   pointer-events: none;
 }
 
@@ -397,7 +412,6 @@ button {
 .progress-bar {
   width: 100%;
   height: 4px;
-  border-radius: 2px;
   background: var(--bg-hover);
   overflow: hidden;
 }
@@ -433,7 +447,7 @@ button {
   left: max(var(--s4), var(--safe-left));
   bottom: max(var(--s4), var(--safe-bottom));
   z-index: 70;
-  width: min(340px, calc(100vw - 32px));
+  width: min(340px, calc(100% - 32px));
   padding: var(--s3);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);

@@ -355,7 +355,6 @@ export async function loadSettings(): Promise<AppSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
-    autoFallbackReason: undefined,
     tapZones: { ...DEFAULT_SETTINGS.tapZones, ...(saved.tapZones ?? {}) },
     toolbar: { ...DEFAULT_SETTINGS.toolbar, ...(saved.toolbar ?? {}) },
     displayFilters: { ...DEFAULT_SETTINGS.displayFilters, ...(saved.displayFilters ?? {}) },
@@ -572,7 +571,6 @@ export function buildBackupPayload(data: {
     stats: data.stats,
     settings: {
       ...data.settings,
-      autoFallbackReason: undefined,
     },
   };
 }

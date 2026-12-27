@@ -19,14 +19,17 @@ export type ComicViewMode = 'single' | 'double' | 'auto-double' | 'webtoon';
 export type PageBarPosition = 'top' | 'bottom' | 'left' | 'right' | 'hidden';
 
 export type SourceKind = 'local' | 'cloud' | 'demo' | 'linked-handle' | 'ephemeral';
+export type SourceFolderStatus =
+  | 'recorded'
+  | 'not-shared-by-browser'
+  | 'cloud'
+  | 'sample'
+  | 'unknown';
 export type OfflineState = 'available-offline' | 'cloud-only' | 'downloading' | 'error';
 
-export type ShelfStyle = 'wood' | 'metal' | 'minimal';
-export type SpineStyle = 'classic' | 'clean' | 'textured';
 export type LibraryDensity = 'compact' | 'comfortable' | 'spacious';
 export type ThemeMode = 'light' | 'dark' | 'amoled' | 'sepia';
 export type ReaderFontFamily = 'serif' | 'sans' | 'mono' | 'system';
-export type QualityMode = 'auto' | 'high' | 'medium' | 'low';
 
 export type TapZoneAction = 'prev' | 'next' | 'toggle-ui' | 'none';
 
@@ -52,6 +55,7 @@ export interface CloudItemRef {
   accountId: string;
   fileId: string;
   remotePath?: string;
+  folderName?: string;
   modifiedTime?: string;
   checksum?: string;
   sizeBytes?: number;
@@ -133,7 +137,7 @@ export interface LibraryItem {
 
   coverBlobKey?: string;
   coverPageIndex: number;
-  /** Cover width / height ratio so 3D books match manga/comic/novel shapes. */
+  /** Cover width / height ratio. */
   coverAspectRatio?: number;
   /** User-defined shelf position from drag to rearrange. */
   sortOrder?: number;
@@ -144,6 +148,12 @@ export interface LibraryItem {
   hasCover: boolean;
 
   sourceKind: SourceKind;
+  /** Folder name/path where this file came from, saved even when copied. */
+  sourceFolder?: string;
+  /** Relative path inside picked folder (or full path on desktop when provided). */
+  sourceRelativePath?: string;
+  sourceFolderStatus?: SourceFolderStatus;
+
   offlineState: OfflineState;
   blobStorage?: 'opfs' | 'idb' | 'none' | 'fs-handle' | 'dir-handle';
   blobKey?: string;
@@ -224,12 +234,10 @@ export interface AppSettings {
   accentColor: string;
   highContrast: boolean;
   uiScale: number; // 0.85 - 1.3
-  use3DShelf: boolean;
   library2DMode: 'grid' | 'list';
-  shelfStyle: ShelfStyle;
-  spineStyle: SpineStyle;
   density: LibraryDensity;
   reduceAnimations: boolean;
+  visualEffects: boolean;
 
   defaultComicViewMode: ComicViewMode;
   defaultComicFitMode: ComicFitMode;
@@ -257,16 +265,12 @@ export interface AppSettings {
   enableSound: boolean;
   enableHaptics: boolean;
 
-  showRoomDecorations: boolean;
-  visualEffects: boolean;
-  enableTiltParallax: boolean;
-  qualityMode: QualityMode;
-  customPosters?: Record<string, string>;
+  lastSeriesKey?: string;
+  lastSeriesVolIndex?: number;
   shelvesInitialized?: boolean;
   /** Opt-in automatic LRU eviction of offline cloud downloads (never deletes progress). */
   allowCloudLruEviction: boolean;
   cloudCacheLimitMb: number;
-  autoFallbackReason?: string;
 }
 
 export interface BackupPayload {
@@ -291,12 +295,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accentColor: '#c7a9f2',
   highContrast: false,
   uiScale: 1,
-  use3DShelf: true,
   library2DMode: 'grid',
-  shelfStyle: 'wood',
-  spineStyle: 'classic',
   density: 'comfortable',
   reduceAnimations: false,
+  visualEffects: true,
 
   defaultComicViewMode: 'auto-double',
   defaultComicFitMode: 'fit-screen',
@@ -337,10 +339,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enableSound: false,
   enableHaptics: false,
 
-  showRoomDecorations: true,
-  visualEffects: true,
-  enableTiltParallax: false,
-  qualityMode: 'auto',
   allowCloudLruEviction: false,
   cloudCacheLimitMb: 1024,
 };

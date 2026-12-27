@@ -24,6 +24,7 @@ export interface CloudFile {
   checksum?: string;
   thumbnailUrl?: string;
   parentId?: string;
+  folderName?: string;
   /** True for Google Docs/Sheets/Slides requiring export endpoint. */
   isNativeWorkspaceDoc?: boolean;
   exportLinks?: Record<string, string>;

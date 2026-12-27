@@ -1,13 +1,23 @@
-import React, { useState } from 'react';
-import { Cloud, CloudDownload, CloudOff, Info, Pencil } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Cloud,
+  CloudDownload,
+  CloudOff,
+  FolderOpen,
+  Info,
+  Pencil,
+} from 'lucide-react';
 import type {
   Collection,
   LibraryDensity,
   LibraryItem,
   ReadingProgress,
 } from '../types/library';
-import { CoverImage } from './CoverImage';
+import { formatSourceFolder } from '../core/librarySearch';
 import { sortShelves } from '../core/shelfUtils';
+import { CoverImage } from './CoverImage';
 
 interface LibraryGrid2DProps {
   items: LibraryItem[];
@@ -22,30 +32,78 @@ interface LibraryGrid2DProps {
   onReorder: (dragId: string, targetId: string) => void;
   onMoveToShelf: (item: LibraryItem, shelfId: string) => void;
   onRenameShelf: (shelfId: string, name: string) => void;
+  onReorderShelf?: (shelfId: string, dir: -1 | 1) => void;
 }
 
-function formatCloudStatus(item: LibraryItem) {
+type VirtualRow =
+  | {
+      kind: 'cover-row';
+      key: string;
+      shelfId?: string;
+      items: LibraryItem[];
+      height: number;
+      showShelfRail: boolean;
+    }
+  | {
+      kind: 'shelf-label';
+      key: string;
+      shelf: Collection | null;
+      shelfIndex: number;
+      shelfCount: number;
+      itemCount: number;
+      label: string;
+      height: number;
+      isEmpty: boolean;
+    }
+  | {
+      kind: 'series-header';
+      key: string;
+      label: string;
+      itemCount: number;
+      height: number;
+    }
+  | {
+      kind: 'list-row';
+      key: string;
+      item: LibraryItem;
+      shelfId?: string;
+      height: number;
+    };
+
+function getDensitySpec(density: LibraryDensity): { minCardWidth: number; gap: number } {
+  if (density === 'compact') return { minCardWidth: 132, gap: 12 };
+  if (density === 'spacious') return { minCardWidth: 204, gap: 16 };
+  return { minCardWidth: 164, gap: 16 };
+}
+
+const SHELF_LABEL_ROW_H = 56;
+const SHELF_EMPTY_ROW_H = 80;
+const SERIES_HEADER_ROW_H = 44;
+const LIST_ROW_H = 88;
+const OVERSCAN_PX = 640;
+
+function formatCloudBadge(item: LibraryItem) {
   if (item.sourceKind !== 'cloud') return null;
   if (item.offlineState === 'available-offline') {
     return (
       <span className="badge badge-ok" title="Saved on this device">
-        <CloudDownload size={11} /> Saved
+        <CloudDownload size={11} aria-hidden="true" /> Saved
       </span>
     );
   }
   if (item.offlineState === 'downloading') {
-    return <span className="badge badge-accent">Saving…</span>;
+    return <span className="badge badge-accent">Saving</span>;
   }
   if (item.offlineState === 'error') {
     return (
       <span className="badge badge-danger">
-        <CloudOff size={11} /> Problem
+        <CloudOff size={11} aria-hidden="true" /> Problem
       </span>
     );
   }
   return (
-    <span className="badge" title="Online only — needs internet">
-      <Cloud size={11} /> Online
+    <span className="badge" title="Online only, needs internet">
+      <Cloud size={11} aria-hidden="true" /> Online
     </span>
   );
 }
@@ -63,24 +121,239 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
   onReorder,
   onMoveToShelf,
   onRenameShelf,
+  onReorderShelf,
 }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(() =>
+    typeof window !== 'undefined' ? Math.max(320, Math.min(1440, window.innerWidth - 48)) : 1024,
+  );
+  const [scrollWindow, setScrollWindow] = useState({ start: 0, end: 1200 });
+
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const [overShelfId, setOverShelfId] = useState<string | null>(null);
   const [editingShelfId, setEditingShelfId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
-  const itemById = new Map(items.map((it) => [it.id, it]));
+  const itemById = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
+  const orderedShelves = useMemo(() => sortShelves(shelves), [shelves]);
+  const spec = getDensitySpec(density);
+
+  // Measure available width for exact column math
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setContainerWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  const cols = useMemo(() => {
+    if (mode === 'list') return 1;
+    const count = Math.floor((containerWidth + spec.gap) / (spec.minCardWidth + spec.gap));
+    return Math.max(2, Math.min(9, count));
+  }, [mode, containerWidth, spec.gap, spec.minCardWidth]);
+
+  // Derive exact row height from real rendered column width so covers never overlap rows or tabs
+  const computedRowHeight = useMemo(() => {
+    if (mode === 'list') return LIST_ROW_H;
+    const colWidth = Math.max(100, (containerWidth - spec.gap * (cols - 1)) / cols);
+    const coverHeight = Math.ceil(colWidth * 1.5); // matches aspect-ratio: 2 / 3
+    // cover + caption/sub (~46) + meta row (~34) + oak rail (8) + vertical padding (26)
+    return coverHeight + 114;
+  }, [mode, containerWidth, spec.gap, cols]);
+
+  // Build flat virtualized row list so 1,000+ books only mount the rows near the screen
+  const rows = useMemo<VirtualRow[]>(() => {
+    const out: VirtualRow[] = [];
+
+    const pushItems = (list: LibraryItem[], shelfId?: string, showShelfRail = false) => {
+      if (mode === 'list') {
+        for (const item of list) {
+          out.push({
+            kind: 'list-row',
+            key: `l-${shelfId ?? 'all'}-${item.id}`,
+            item,
+            shelfId,
+            height: LIST_ROW_H,
+          });
+        }
+        return;
+      }
+      for (let i = 0; i < list.length; i += cols) {
+        const chunk = list.slice(i, i + cols);
+        out.push({
+          kind: 'cover-row',
+          key: `r-${shelfId ?? 'all'}-${i}`,
+          shelfId,
+          items: chunk,
+          height: computedRowHeight,
+          showShelfRail,
+        });
+      }
+    };
+
+    if (showShelfHeadings && !groupBySeries) {
+      const assigned = new Set<string>();
+      orderedShelves.forEach((shelf, shelfIdx) => {
+        const shelfItems = items.filter((it) => {
+          if (assigned.has(it.id)) return false;
+          if (it.collectionIds.includes(shelf.id)) {
+            assigned.add(it.id);
+            return true;
+          }
+          return false;
+        });
+        if (shelfItems.length > 0) {
+          pushItems(shelfItems, shelf.id, mode === 'grid');
+        }
+        out.push({
+          kind: 'shelf-label',
+          key: `sl-${shelf.id}`,
+          shelf,
+          shelfIndex: shelfIdx,
+          shelfCount: orderedShelves.length,
+          itemCount: shelfItems.length,
+          label: shelf.name,
+          height: shelfItems.length === 0 ? SHELF_EMPTY_ROW_H : SHELF_LABEL_ROW_H,
+          isEmpty: shelfItems.length === 0,
+        });
+      });
+
+      const unfiled = items.filter((it) => !assigned.has(it.id));
+      if (unfiled.length > 0) {
+        pushItems(unfiled, 'unfiled', mode === 'grid');
+        out.push({
+          kind: 'shelf-label',
+          key: 'sl-unfiled',
+          shelf: null,
+          shelfIndex: -1,
+          shelfCount: orderedShelves.length,
+          itemCount: unfiled.length,
+          label: 'Not sure what these are',
+          height: SHELF_LABEL_ROW_H,
+          isEmpty: false,
+        });
+      }
+      return out;
+    }
+
+    if (groupBySeries) {
+      const groups = new Map<string, { label: string; items: LibraryItem[] }>();
+      for (const item of items) {
+        const existing = groups.get(item.seriesKey);
+        if (existing) existing.items.push(item);
+        else groups.set(item.seriesKey, { label: item.series || item.title, items: [item] });
+      }
+      for (const [key, g] of groups.entries()) {
+        out.push({
+          kind: 'series-header',
+          key: `sh-${key}`,
+          label: g.label,
+          itemCount: g.items.length,
+          height: SERIES_HEADER_ROW_H,
+        });
+        pushItems(g.items, key, mode === 'grid');
+      }
+      return out;
+    }
+
+    pushItems(items, undefined, mode === 'grid');
+    return out;
+  }, [items, orderedShelves, showShelfHeadings, groupBySeries, mode, cols, computedRowHeight]);
+
+  // Prefix offsets for O(rows) slice calculation
+  const layout = useMemo(() => {
+    const offsets: number[] = new Array(rows.length);
+    let total = 0;
+    for (let i = 0; i < rows.length; i++) {
+      offsets[i] = total;
+      total += rows[i].height;
+    }
+    return { offsets, total };
+  }, [rows]);
+
+  // Windowed scroll observer — keeps scrolling smooth with 1,000+ books
+  useEffect(() => {
+    let raf = 0;
+    const updateWindow = () => {
+      raf = 0;
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const viewH = window.innerHeight || 800;
+      const start = Math.max(0, -rect.top - OVERSCAN_PX);
+      const end = Math.max(viewH + OVERSCAN_PX, viewH - rect.top + OVERSCAN_PX);
+      setScrollWindow((prev) =>
+        Math.abs(prev.start - start) < 40 && Math.abs(prev.end - end) < 40
+          ? prev
+          : { start, end },
+      );
+    };
+    const onScrollOrResize = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(updateWindow);
+    };
+    updateWindow();
+    window.addEventListener('scroll', onScrollOrResize, { passive: true });
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [layout.total]);
+
+  const visibleSlice = useMemo(() => {
+    if (rows.length === 0) return { startIdx: 0, endIdx: 0, topPad: 0, bottomPad: 0 };
+    let startIdx = 0;
+    while (
+      startIdx < rows.length - 1 &&
+      layout.offsets[startIdx] + rows[startIdx].height < scrollWindow.start
+    ) {
+      startIdx++;
+    }
+    let endIdx = startIdx;
+    while (endIdx < rows.length && layout.offsets[endIdx] < scrollWindow.end) {
+      endIdx++;
+    }
+    const topPad = layout.offsets[startIdx] ?? 0;
+    const bottomEdge =
+      endIdx > 0 && endIdx <= rows.length
+        ? layout.offsets[endIdx - 1] + rows[endIdx - 1].height
+        : 0;
+    const bottomPad = Math.max(0, layout.total - bottomEdge);
+    return { startIdx, endIdx, topPad, bottomPad };
+  }, [rows, layout, scrollWindow]);
+
+  const renderedRows = rows.slice(visibleSlice.startIdx, visibleSlice.endIdx);
+  const renderedBookCount = renderedRows.reduce((acc, r) => {
+    if (r.kind === 'cover-row') return acc + r.items.length;
+    if (r.kind === 'list-row') return acc + 1;
+    return acc;
+  }, 0);
 
   const renderCard = (item: LibraryItem) => {
     const prog = progressMap.get(item.progressKey);
     const pct = prog ? Math.min(100, Math.round(prog.percent * 100)) : 0;
     const isStarted = Boolean(prog && prog.percent > 0.01 && !prog.finished);
+    const cleanTitle = item.title.replace(/^DEMO:\s*/i, '');
+    const statusText =
+      pct > 0 ? (prog?.finished ? 'Finished' : `${pct}%`) : item.importPending ? 'Adding' : `${item.pageCount}p`;
 
     return (
       <div
         key={item.id}
-        className={`book-card ${dragId === item.id ? 'dragging' : ''} ${overId === item.id ? 'drag-over' : ''}`}
+        className={`shelf2d-book ${dragId === item.id ? 'dragging' : ''} ${overId === item.id ? 'drag-over' : ''}`}
         role="article"
         draggable
         onDragStart={(e) => {
@@ -118,25 +391,15 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
       >
         <button
           type="button"
+          className="shelf2d-cover-btn"
           onClick={() => onOpen(item)}
-          style={{
-            padding: 0,
-            margin: 0,
-            border: 'none',
-            background: 'transparent',
-            textAlign: 'left',
-            width: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            flex: 1,
-          }}
-          aria-label={`Open ${item.title}`}
+          aria-label={`Open ${cleanTitle}`}
         >
-          <div className="book-cover-wrap" data-liquid-surface="">
-            <CoverImage item={item} />
+          <div className="book-cover-wrap shelf2d-cover-frame" data-liquid-surface="">
+            <CoverImage item={item} alt={cleanTitle} />
             {isStarted && <div className="cover-ribbon" aria-hidden="true" />}
             {item.sourceKind === 'cloud' && (
-              <div className="cover-badges">{formatCloudStatus(item)}</div>
+              <div className="cover-badges">{formatCloudBadge(item)}</div>
             )}
             {pct > 0 && (
               <div className="cover-progress" aria-label={`${pct}% read`}>
@@ -144,44 +407,32 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
               </div>
             )}
           </div>
-          <div className="book-card-info">
-            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 2 }}>
-              {item.importPending && <span className="badge badge-accent">Loading…</span>}
-              {item.isDemo && <span className="badge badge-demo">Sample</span>}
-              <span className="badge">{item.format === 'epub-fixed' ? 'Fixed' : item.format}</span>
-              {item.isManga && <span className="badge badge-accent">Manga</span>}
-              {item.isWebtoon && <span className="badge badge-accent">Strip</span>}
-            </div>
-            <div className="book-card-title">{item.title}</div>
-            <div className="book-card-sub">
-              {item.series !== item.title ? item.series : item.author || item.fileName}
-            </div>
-            <div className="book-card-foot">
-              <span className="subtle" style={{ fontSize: '0.76rem' }}>
-                {pct > 0 ? (prog?.finished ? 'Finished' : `${pct}%`) : item.importPending ? 'Adding…' : `${item.pageCount} pages`}
-              </span>
+          <div className="shelf2d-caption">
+            <div className="shelf2d-title">{cleanTitle}</div>
+            <div className="shelf2d-sub">
+              <span>{item.format === 'epub-fixed' ? 'Fixed' : item.format.toUpperCase()}</span>
+              <span className="tabular">{statusText}</span>
             </div>
           </div>
         </button>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            padding: '0 6px 6px',
-            marginTop: '-4px',
-          }}
-        >
+
+        <div className="shelf2d-meta-row">
+          <div className="shelf2d-tags">
+            {item.isDemo && <span className="badge badge-demo">Sample</span>}
+            {item.isManga && <span className="badge badge-accent">Manga</span>}
+            {item.isWebtoon && <span className="badge badge-accent">Strip</span>}
+          </div>
           <button
             type="button"
-            className="btn btn-ghost"
-            style={{ minHeight: 28, padding: '0 6px', fontSize: '0.76rem' }}
+            className="btn btn-ghost shelf2d-info-btn"
             onClick={(e) => {
               e.stopPropagation();
               onDetails(item);
             }}
-            aria-label={`Info for ${item.title}`}
+            aria-label={`Info for ${cleanTitle}`}
           >
-            <Info size={13} /> Info
+            <Info size={13} aria-hidden="true" />
+            <span>Info</span>
           </button>
         </div>
       </div>
@@ -191,10 +442,14 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
   const renderListRow = (item: LibraryItem) => {
     const prog = progressMap.get(item.progressKey);
     const pct = prog ? Math.min(100, Math.round(prog.percent * 100)) : 0;
+    const cleanTitle = item.title.replace(/^DEMO:\s*/i, '');
+    const folderLabel = formatSourceFolder(item);
+
     return (
       <div
         key={item.id}
-        className="list-row"
+        className="list-row virtual-list-row"
+        style={{ height: LIST_ROW_H - 8 }}
         role="article"
         draggable
         onDragStart={(e) => {
@@ -212,33 +467,30 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
           setOverShelfId(null);
         }}
       >
-        <CoverImage item={item} />
+        <CoverImage item={item} alt="" />
         <button
           type="button"
-          className="btn-ghost"
+          className="list-row-main"
           onClick={() => onOpen(item)}
-          style={{ background: 'transparent', border: 'none', textAlign: 'left', padding: 0, minWidth: 0 }}
         >
-          <div style={{ fontWeight: 600, fontSize: '0.92rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {item.title}
-          </div>
-          <div className="muted" style={{ fontSize: '0.78rem', display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
+          <span className="list-row-title">{cleanTitle}</span>
+          <span className="list-row-tags">
             {item.isDemo && <span className="badge badge-demo">Sample</span>}
-            <span className="badge">{item.format === 'epub-fixed' ? 'Fixed' : item.format}</span>
+            <span className="badge">{item.format === 'epub-fixed' ? 'Fixed' : item.format.toUpperCase()}</span>
             {item.isManga && <span className="badge badge-accent">Manga</span>}
-            {formatCloudStatus(item)}
-          </div>
+            {formatCloudBadge(item)}
+          </span>
         </button>
-        <div className="muted list-row-hide-sm" style={{ fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {item.series} {item.number ? `#${item.number}` : ''}
+        <div className="list-row-origin list-row-hide-sm">
+          <FolderOpen size={13} aria-hidden="true" />
+          <span>{folderLabel}</span>
         </div>
-        <div className="subtle list-row-hide-sm tabular" style={{ fontSize: '0.78rem' }}>
-          {pct > 0 ? `${pct}%` : `${item.pageCount} pages`}
+        <div className="subtle list-row-hide-sm tabular list-row-pct">
+          {pct > 0 ? (prog?.finished ? 'Finished' : `${pct}%`) : `${item.pageCount} pages`}
         </div>
         <button
           type="button"
-          className="btn"
-          style={{ minHeight: 32, padding: '0 10px', fontSize: '0.8rem' }}
+          className="btn list-row-info-btn"
           onClick={() => onDetails(item)}
         >
           Info
@@ -247,78 +499,145 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
     );
   };
 
-  const renderCollectionBlock = (list: LibraryItem[]) =>
-    mode === 'list' ? (
-      <div className="list-2d">{list.map(renderListRow)}</div>
-    ) : (
-      <div className={`grid-2d density-${density}`}>{list.map(renderCard)}</div>
-    );
+  return (
+    <div
+      ref={containerRef}
+      className="shelf2d-virtual-root"
+      data-rendered-books={renderedBookCount}
+      data-total-books={items.length}
+      data-mode={mode}
+    >
+      {visibleSlice.topPad > 0 && (
+        <div aria-hidden="true" style={{ height: visibleSlice.topPad }} />
+      )}
 
-  // Shelf label headings in 2D view (D5!)
-  if (showShelfHeadings && !groupBySeries) {
-    const orderedShelves = sortShelves(shelves);
-    const assigned = new Set<string>();
-    const sections = orderedShelves.map((shelf) => {
-      const shelfItems = items.filter((it) => {
-        if (assigned.has(it.id)) return false;
-        if (it.collectionIds.includes(shelf.id)) {
-          assigned.add(it.id);
-          return true;
-        }
-        return false;
-      });
-      return { shelf, items: shelfItems };
-    });
-    const unfiled = items.filter((it) => !assigned.has(it.id));
-
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-        {sections.map(({ shelf, items: shelfItems }) => (
-          <section
-            key={shelf.id}
-            className={`series-group shelf-section-2d ${overShelfId === shelf.id ? 'drag-over' : ''}`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (dragId) setOverShelfId(shelf.id);
-            }}
-            onDragLeave={() => {
-              if (overShelfId === shelf.id) setOverShelfId(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const draggedItem = dragId ? itemById.get(dragId) : undefined;
-              if (draggedItem && draggedItem.collectionIds[0] !== shelf.id) {
-                onMoveToShelf(draggedItem, shelf.id);
+      {renderedRows.map((row) => {
+        if (row.kind === 'cover-row') {
+          return (
+            <div
+              key={row.key}
+              className={`shelf2d-row-wrap ${row.showShelfRail ? 'with-rail' : ''}`}
+              style={{ height: row.height }}
+              onDragOver={
+                row.shelfId && row.shelfId !== 'unfiled'
+                  ? (e) => {
+                      e.preventDefault();
+                      if (dragId) setOverShelfId(row.shelfId!);
+                    }
+                  : undefined
               }
-              setDragId(null);
-              setOverId(null);
-              setOverShelfId(null);
+              onDrop={
+                row.shelfId && row.shelfId !== 'unfiled'
+                  ? (e) => {
+                      e.preventDefault();
+                      const draggedItem = dragId ? itemById.get(dragId) : undefined;
+                      if (draggedItem && draggedItem.collectionIds[0] !== row.shelfId) {
+                        onMoveToShelf(draggedItem, row.shelfId!);
+                      }
+                      setDragId(null);
+                      setOverId(null);
+                      setOverShelfId(null);
+                    }
+                  : undefined
+              }
+            >
+              <div
+                className="shelf2d-row-grid"
+                style={{
+                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                  gap: spec.gap,
+                }}
+              >
+                {row.items.map(renderCard)}
+              </div>
+              {row.showShelfRail && <div className="shelf2d-rail" aria-hidden="true" />}
+            </div>
+          );
+        }
+
+        if (row.kind === 'list-row') {
+          return (
+            <div key={row.key} style={{ height: row.height, paddingBottom: 8 }}>
+              {renderListRow(row.item)}
+            </div>
+          );
+        }
+
+        if (row.kind === 'series-header') {
+          return (
+            <div key={row.key} className="series-group-title" style={{ height: row.height }}>
+              <span>{row.label}</span>
+              <span className="tab-count tabular">{row.itemCount}</span>
+            </div>
+          );
+        }
+
+        // Shelf label plate BELOW the books (like a public library)
+        const shelf = row.shelf;
+        const isEditing = Boolean(shelf && editingShelfId === shelf.id);
+        const isDropOver = Boolean(shelf && overShelfId === shelf.id);
+
+        return (
+          <div
+            key={row.key}
+            className={`shelf-label-band ${row.isEmpty ? 'empty' : ''} ${isDropOver ? 'drag-over' : ''}`}
+            style={{ height: row.height }}
+            onDragOver={
+              shelf
+                ? (e) => {
+                    e.preventDefault();
+                    if (dragId) setOverShelfId(shelf.id);
+                  }
+                : undefined
+            }
+            onDragLeave={() => {
+              if (shelf && overShelfId === shelf.id) setOverShelfId(null);
             }}
+            onDrop={
+              shelf
+                ? (e) => {
+                    e.preventDefault();
+                    const draggedItem = dragId ? itemById.get(dragId) : undefined;
+                    if (draggedItem && draggedItem.collectionIds[0] !== shelf.id) {
+                      onMoveToShelf(draggedItem, shelf.id);
+                    }
+                    setDragId(null);
+                    setOverId(null);
+                    setOverShelfId(null);
+                  }
+                : undefined
+            }
           >
-            <div className="series-group-title">
-              {editingShelfId === shelf.id ? (
+            {row.isEmpty && (
+              <div className="shelf-empty-rail">
+                <div className="shelf2d-rail" aria-hidden="true" />
+                <span className="subtle">No books on this shelf yet. Drag one here or use Move to shelf.</span>
+              </div>
+            )}
+
+            <div className="shelf-label-plate-row">
+              {isEditing && shelf ? (
                 <form
+                  className="shelf-rename-form"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (renameDraft.trim()) onRenameShelf(shelf.id, renameDraft.trim());
                     setEditingShelfId(null);
                   }}
-                  style={{ display: 'flex', gap: 6, alignItems: 'center', flex: 1 }}
                 >
                   <input
-                    className="input"
+                    className="input shelf-rename-input"
                     value={renameDraft}
                     onChange={(e) => setRenameDraft(e.target.value)}
                     aria-label="Rename shelf"
-                    style={{ maxWidth: 260, minHeight: 32 }}
+                    autoFocus
                   />
-                  <button type="submit" className="btn btn-primary" style={{ minHeight: 32 }}>
+                  <button type="submit" className="btn btn-primary">
                     Save
                   </button>
                   <button
                     type="button"
                     className="btn"
-                    style={{ minHeight: 32 }}
                     onClick={() => setEditingShelfId(null)}
                   >
                     Cancel
@@ -326,74 +645,62 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
                 </form>
               ) : (
                 <>
-                  <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600 }}>
-                    {shelf.name}
-                  </h2>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span className="tab-count">{shelfItems.length}</span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ minHeight: 28, padding: '0 6px', fontSize: '0.76rem' }}
-                      onClick={() => {
-                        setEditingShelfId(shelf.id);
-                        setRenameDraft(shelf.name);
-                      }}
-                      aria-label={`Rename shelf ${shelf.name}`}
-                    >
-                      <Pencil size={12} /> Rename
-                    </button>
+                  <div className="shelf-label-plate">
+                    <h2 className="shelf-label-name">{row.label}</h2>
+                    <span className="shelf-label-count tabular">
+                      {row.itemCount} {row.itemCount === 1 ? 'book' : 'books'}
+                    </span>
                   </div>
+                  {shelf && (
+                    <div className="shelf-label-controls">
+                      {onReorderShelf && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={row.shelfIndex === 0}
+                            onClick={() => onReorderShelf(shelf.id, -1)}
+                            aria-label={`Move ${shelf.name} shelf up`}
+                            title="Move shelf up"
+                          >
+                            <ArrowUp size={14} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={row.shelfIndex === row.shelfCount - 1}
+                            onClick={() => onReorderShelf(shelf.id, 1)}
+                            aria-label={`Move ${shelf.name} shelf down`}
+                            title="Move shelf down"
+                          >
+                            <ArrowDown size={14} aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost shelf-rename-btn"
+                        onClick={() => {
+                          setEditingShelfId(shelf.id);
+                          setRenameDraft(shelf.name);
+                        }}
+                        aria-label={`Rename shelf ${shelf.name}`}
+                      >
+                        <Pencil size={13} aria-hidden="true" />
+                        <span>Rename</span>
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </div>
-            {shelfItems.length === 0 ? (
-              <div className="subtle" style={{ fontSize: '0.82rem', padding: '6px 0' }}>
-                No books on this shelf yet. Drag a book here or use &ldquo;Move to shelf&rdquo;.
-              </div>
-            ) : (
-              renderCollectionBlock(shelfItems)
-            )}
-          </section>
-        ))}
+          </div>
+        );
+      })}
 
-        {unfiled.length > 0 && (
-          <section className="series-group">
-            <div className="series-group-title">
-              <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600 }}>
-                Not sure what these are
-              </h2>
-              <span className="tab-count">{unfiled.length}</span>
-            </div>
-            {renderCollectionBlock(unfiled)}
-          </section>
-        )}
-      </div>
-    );
-  }
-
-  if (!groupBySeries) {
-    return renderCollectionBlock(items);
-  }
-
-  const groups = new Map<string, { label: string; items: LibraryItem[] }>();
-  for (const item of items) {
-    const existing = groups.get(item.seriesKey);
-    if (existing) existing.items.push(item);
-    else groups.set(item.seriesKey, { label: item.series || item.title, items: [item] });
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {Array.from(groups.entries()).map(([key, group]) => (
-        <section key={key} className="series-group">
-          <h3 className="series-group-title">
-            <span>{group.label}</span>
-            <span className="tab-count">{group.items.length}</span>
-          </h3>
-          {renderCollectionBlock(group.items)}
-        </section>
-      ))}
+      {visibleSlice.bottomPad > 0 && (
+        <div aria-hidden="true" style={{ height: visibleSlice.bottomPad }} />
+      )}
     </div>
   );
 };

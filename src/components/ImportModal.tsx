@@ -9,8 +9,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { LibraryItem, WatchedFolder } from '../types/library';
+import type { LibraryItem, SourceFolderStatus, WatchedFolder } from '../types/library';
 import { detectPlatformCapabilities } from '../core/platform';
+import { buildFolderLocation } from '../core/librarySearch';
 import { saveDirHandle } from '../core/storage';
 import { scanDirectoryHandle } from '../core/freeUpSpace';
 import {
@@ -26,6 +27,9 @@ export interface ImportQueueEntry {
   handle?: FileSystemFileHandle;
   dirHandleKey?: string;
   relativePath?: string;
+  sourceFolder?: string;
+  sourceRelativePath?: string;
+  sourceFolderStatus?: SourceFolderStatus;
 }
 
 interface ImportModalProps {
@@ -105,7 +109,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         ],
       });
       const files = await Promise.all(
-        handles.map(async (h) => ({ file: await h.getFile(), handle: h })),
+        handles.map(async (h) => ({
+          file: await h.getFile(),
+          handle: h,
+          sourceFolderStatus: 'not-shared-by-browser' as const,
+        })),
       );
       handleQueueFiles(files);
     } catch (err) {
@@ -133,12 +141,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         return;
       }
       handleQueueFiles(
-        scanned.map((s) => ({
-          file: s.file,
-          handle: s.handle,
-          dirHandleKey: dirKey,
-          relativePath: s.relativePath,
-        })),
+        scanned.map((s) => {
+          const loc = buildFolderLocation(dirHandle.name, s.relativePath);
+          return {
+            file: s.file,
+            handle: s.handle,
+            dirHandleKey: dirKey,
+            relativePath: s.relativePath,
+            sourceFolder: loc.sourceFolder ?? dirHandle.name,
+            sourceRelativePath: loc.sourceRelativePath ?? s.relativePath,
+            sourceFolderStatus: 'recorded' as const,
+          };
+        }),
       );
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
@@ -158,21 +172,25 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const getHandle = (
         dtItem as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
       ).getAsFileSystemHandle;
-      if (linkOnly && typeof getHandle === 'function') {
+      if (typeof getHandle === 'function') {
         try {
           const handle = await getHandle.call(dtItem);
           if (handle?.kind === 'directory') {
             usedHandles = true;
             const dirHandle = handle as FileSystemDirectoryHandle;
             const dirKey = `dir-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-            await saveDirHandle(dirKey, dirHandle.name, dirHandle);
+            if (linkOnly) await saveDirHandle(dirKey, dirHandle.name, dirHandle);
             const scanned = await scanDirectoryHandle(dirHandle);
             for (const s of scanned) {
+              const loc = buildFolderLocation(dirHandle.name, s.relativePath);
               entries.push({
                 file: s.file,
-                handle: s.handle,
-                dirHandleKey: dirKey,
+                handle: linkOnly ? s.handle : undefined,
+                dirHandleKey: linkOnly ? dirKey : undefined,
                 relativePath: s.relativePath,
+                sourceFolder: loc.sourceFolder ?? dirHandle.name,
+                sourceRelativePath: loc.sourceRelativePath ?? s.relativePath,
+                sourceFolderStatus: 'recorded',
               });
             }
             continue;
@@ -180,7 +198,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           if (handle?.kind === 'file') {
             usedHandles = true;
             const fh = handle as FileSystemFileHandle;
-            entries.push({ file: await fh.getFile(), handle: fh });
+            entries.push({
+              file: await fh.getFile(),
+              handle: linkOnly ? fh : undefined,
+              sourceFolderStatus: 'not-shared-by-browser',
+            });
             continue;
           }
         } catch {
@@ -191,7 +213,20 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
     if (!usedHandles || entries.length === 0) {
       const dropped = Array.from(e.dataTransfer.files);
-      if (dropped.length > 0) handleQueueFiles(dropped.map((file) => ({ file })));
+      if (dropped.length > 0) {
+        handleQueueFiles(
+          dropped.map((file) => {
+            const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+            const loc = rel ? buildFolderLocation(undefined, rel) : {};
+            return {
+              file,
+              sourceFolder: loc.sourceFolder,
+              sourceRelativePath: loc.sourceRelativePath,
+              sourceFolderStatus: loc.sourceFolder ? 'recorded' : 'not-shared-by-browser',
+            };
+          }),
+        );
+      }
       return;
     }
     handleQueueFiles(entries);
@@ -360,7 +395,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   onChange={(e) => {
                     const list = Array.from(e.target.files ?? []);
                     e.target.value = '';
-                    if (list.length > 0) handleQueueFiles(list.map((file) => ({ file })));
+                    if (list.length > 0) {
+                      handleQueueFiles(
+                        list.map((file) => ({
+                          file,
+                          sourceFolderStatus: 'not-shared-by-browser' as const,
+                        })),
+                      );
+                    }
                   }}
                 />
                 <input
@@ -389,7 +431,19 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       const folder =
                         (list[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] ||
                         'Pictures';
-                      handleQueueFiles(list.map((file) => ({ file })), folder);
+                      handleQueueFiles(
+                        list.map((file) => {
+                          const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+                          const loc = buildFolderLocation(folder, rel);
+                          return {
+                            file,
+                            sourceFolder: loc.sourceFolder ?? folder,
+                            sourceRelativePath: loc.sourceRelativePath ?? rel,
+                            sourceFolderStatus: 'recorded' as const,
+                          };
+                        }),
+                        folder,
+                      );
                     }
                   }}
                 />

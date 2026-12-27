@@ -1,5 +1,6 @@
 import type { LibraryItem } from '../types/library';
 import { sha256Hex } from './formatDetection';
+import { buildFolderLocation } from './librarySearch';
 import { deleteFileBlob, putItem, readFileBlob, saveDirHandle } from './storage';
 
 export interface ScannedDirFile {
@@ -158,6 +159,7 @@ export async function freeUpSpaceFromFolder(
       dirSaved = true;
     }
 
+    const loc = buildFolderLocation(dirHandle.name, matched.relativePath);
     const oldBlobKey = item.blobKey!;
     const updated: LibraryItem = {
       ...item,
@@ -166,6 +168,9 @@ export async function freeUpSpaceFromFolder(
       blobKey: undefined,
       dirHandleKey: dirKey,
       relativePath: matched.relativePath,
+      sourceFolder: loc.sourceFolder ?? item.sourceFolder,
+      sourceRelativePath: loc.sourceRelativePath ?? item.sourceRelativePath,
+      sourceFolderStatus: loc.sourceFolder ? 'recorded' : item.sourceFolderStatus,
       lastError: undefined,
     };
     await putItem(updated);
@@ -176,4 +181,113 @@ export async function freeUpSpaceFromFolder(
   }
 
   return { freedCount, freedBytes, skippedCount, updatedItems };
+}
+
+export interface FolderMatchReport {
+  matchedCount: number;
+  updatedItems: LibraryItem[];
+}
+
+async function computeQuickImportHash(blob: Blob): Promise<string> {
+  const sampleFirst = await blob.slice(0, 65536).arrayBuffer();
+  const sampleLast =
+    blob.size > 65536 ? await blob.slice(blob.size - 65536).arrayBuffer() : new ArrayBuffer(0);
+  const combined = new Uint8Array(8 + sampleFirst.byteLength + sampleLast.byteLength);
+  new DataView(combined.buffer).setFloat64(0, blob.size, true);
+  combined.set(new Uint8Array(sampleFirst), 8);
+  combined.set(new Uint8Array(sampleLast), 8 + sampleFirst.byteLength);
+  return sha256Hex(combined.buffer);
+}
+
+/**
+ * Matches older books that do not have a recorded folder against files inside a user-picked folder.
+ * Updates ONLY folder fields (never copies, edits, or deletes any file).
+ */
+export async function matchOlderBooksInFolder(
+  items: LibraryItem[],
+  dirHandle: FileSystemDirectoryHandle,
+  onProgress?: (label: string) => void,
+): Promise<FolderMatchReport> {
+  const candidates = items.filter(
+    (it) =>
+      !it.isDemo &&
+      it.sourceKind !== 'cloud' &&
+      !it.sourceFolder?.trim(),
+  );
+  if (candidates.length === 0) return { matchedCount: 0, updatedItems: [] };
+
+  onProgress?.('Scanning the folder you picked…');
+  const scanned = await scanDirectoryHandle(dirHandle);
+  const scannedBySize = new Map<number, ScannedDirFile[]>();
+  for (const s of scanned) {
+    const arr = scannedBySize.get(s.file.size) ?? [];
+    arr.push(s);
+    scannedBySize.set(s.file.size, arr);
+  }
+
+  const fullHashCache = new Map<string, string>();
+  const quickHashCache = new Map<string, string>();
+  const updatedItems: LibraryItem[] = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const item = candidates[i];
+    onProgress?.(`Checking ${i + 1} of ${candidates.length}: ${item.title}…`);
+
+    const sizeMatches = scannedBySize.get(item.fileSize);
+    if (!sizeMatches || sizeMatches.length === 0) continue;
+
+    let matched: ScannedDirFile | null = null;
+    const storedBlob = item.blobKey ? await readFileBlob(item.blobKey, item.blobStorage) : null;
+
+    if (storedBlob) {
+      try {
+        const storedHash = await computeFullContentHash(storedBlob);
+        for (const cand of sizeMatches) {
+          let candHash = fullHashCache.get(cand.relativePath);
+          if (!candHash) {
+            candHash = await computeFullContentHash(cand.file);
+            fullHashCache.set(cand.relativePath, candHash);
+          }
+          if (candHash === storedHash) {
+            matched = cand;
+            break;
+          }
+        }
+      } catch {
+        // Fall through to quick hash check below
+      }
+    }
+
+    if (!matched && item.fileHash) {
+      for (const cand of sizeMatches) {
+        let qHash = quickHashCache.get(cand.relativePath);
+        if (!qHash) {
+          try {
+            qHash = await computeQuickImportHash(cand.file);
+            quickHashCache.set(cand.relativePath, qHash);
+          } catch {
+            continue;
+          }
+        }
+        if (qHash === item.fileHash) {
+          matched = cand;
+          break;
+        }
+      }
+    }
+
+    if (!matched) continue;
+
+    const loc = buildFolderLocation(dirHandle.name, matched.relativePath);
+    const updated: LibraryItem = {
+      ...item,
+      sourceFolder: loc.sourceFolder ?? dirHandle.name,
+      sourceRelativePath: loc.sourceRelativePath ?? matched.relativePath,
+      sourceFolderStatus: 'recorded',
+    };
+    await putItem(updated);
+    updatedItems.push(updated);
+  }
+
+  return { matchedCount: updatedItems.length, updatedItems };
 }

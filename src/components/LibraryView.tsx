@@ -3,7 +3,6 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
-  Box,
   Cloud,
   Filter,
   FolderCog,
@@ -25,38 +24,13 @@ import type {
   ReadingProgress,
   WatchedFolder,
 } from '../types/library';
-import type { EffectiveQuality } from '../core/qualityTier';
-import type { PosterSlotId } from '../core/studyPosters';
-import { Bookshelf3D } from './Bookshelf3D';
-import { LibraryGrid2D } from './LibraryGrid2D';
-import { SeriesView } from './SeriesView';
-import { ParallaxHero } from './ParallaxHero';
+import { formatSourceFolder, getUniqueFolders } from '../core/librarySearch';
 import { sortLibraryItems, sortShelves } from '../core/shelfUtils';
-
-// Self-made procedural SVG study hero artwork (CC0 / original) for liquid distortion on empty first screen
-const EMPTY_STUDY_ART =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480">
-      <rect width="640" height="480" fill="#17294a"/>
-      <rect x="44" y="42" width="230" height="396" fill="#10261d" stroke="#ede9dd" stroke-width="3"/>
-      <rect x="64" y="88" width="190" height="10" fill="#b7804a"/>
-      <rect x="64" y="188" width="190" height="10" fill="#b7804a"/>
-      <rect x="64" y="294" width="190" height="10" fill="#b7804a"/>
-      <rect x="74" y="114" width="26" height="74" fill="#c7a9f2"/>
-      <rect x="106" y="128" width="32" height="60" fill="#ede9dd"/>
-      <rect x="146" y="108" width="24" height="80" fill="#b7804a"/>
-      <rect x="74" y="218" width="38" height="76" fill="#ede9dd"/>
-      <rect x="118" y="232" width="24" height="62" fill="#c7a9f2"/>
-      <rect x="148" y="214" width="30" height="80" fill="#b7804a"/>
-      <circle cx="468" cy="216" r="126" fill="none" stroke="#c7a9f2" stroke-width="2" stroke-dasharray="6 8"/>
-      <circle cx="468" cy="216" r="82" fill="none" stroke="#ede9dd" stroke-width="2"/>
-      <circle cx="468" cy="216" r="24" fill="#b7804a"/>
-      <circle cx="386" cy="216" r="10" fill="#ede9dd"/>
-      <circle cx="578" cy="154" r="14" fill="#c7a9f2"/>
-      <text x="330" y="424" font-family="sans-serif" font-weight="700" font-size="14" fill="#ede9dd" letter-spacing="4">DECKLE STUDY</text>
-    </svg>`,
-  );
+import { LibraryGrid2D } from './LibraryGrid2D';
+import { SeriesView, type SeriesJumpRequest } from './SeriesView';
+import { ParallaxHero } from './ParallaxHero';
+import { GlobalSearch } from './GlobalSearch';
+import { EmptyLineFigure } from './EmptyLineFigure';
 
 interface LibraryViewProps {
   items: LibraryItem[];
@@ -64,12 +38,10 @@ interface LibraryViewProps {
   collections: Collection[];
   watchedFolders: WatchedFolder[];
   settings: AppSettings;
-  effectsEnabled: boolean;
-  session3DFallbackReason: string | null;
+  searchOpen: boolean;
   demoLoading: boolean;
+  onSearchOpenChange: (open: boolean) => void;
   onUpdateSettings: (next: AppSettings) => void;
-  onQualityDetected?: (tier: EffectiveQuality) => void;
-  onCustomPosterChanged?: (slotId: PosterSlotId, blobKey: string | null) => void;
   onOpenImport: (tab?: 'local' | 'cloud' | 'remote') => void;
   onLoadDemo: () => void;
   onOpenSettings: () => void;
@@ -83,11 +55,6 @@ interface LibraryViewProps {
   onReorderCollection: (shelfId: string, dir: -1 | 1) => void;
   onDeleteCollection: (shelfId: string, moveTargetId?: string) => void;
   onCheckWatchedFolders: () => void;
-  onFallbackTo2D: (reason: string) => void;
-  onRetry3D: () => void;
-  onDismissFallback: () => void;
-  registerShelfBackHandler?: (fn: (() => boolean) | null) => void;
-  onShelfOverlayChange?: (open: boolean) => void;
 }
 
 type NavTab = 'all' | 'needs_review' | `col:${string}`;
@@ -98,12 +65,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   collections,
   watchedFolders,
   settings,
-  effectsEnabled,
-  session3DFallbackReason,
+  searchOpen,
   demoLoading,
+  onSearchOpenChange,
   onUpdateSettings,
-  onQualityDetected,
-  onCustomPosterChanged,
   onOpenImport,
   onLoadDemo,
   onOpenSettings,
@@ -117,29 +82,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onReorderCollection,
   onDeleteCollection,
   onCheckWatchedFolders,
-  onFallbackTo2D,
-  onRetry3D,
-  onDismissFallback,
-  registerShelfBackHandler,
-  onShelfOverlayChange,
 }) => {
   const [mainTab, setMainTab] = useState<'library' | 'series'>('library');
   const [activeTab, setActiveTab] = useState<NavTab>('all');
   const [comicSub, setComicSub] = useState<ComicSubFilter>('all');
-  const [search, setSearch] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [manageShelvesOpen, setManageShelvesOpen] = useState(false);
   const [formatFilter, setFormatFilter] = useState('all');
   const [readFilter, setReadFilter] = useState<'all' | 'unread' | 'reading' | 'finished'>('all');
   const [locationFilter, setLocationFilter] = useState<'all' | 'local' | 'cloud' | 'offline'>('all');
+  const [folderFilter, setFolderFilter] = useState<string>('all');
   const [groupBySeries, setGroupBySeries] = useState(false);
   const [newShelfName, setNewShelfName] = useState('');
+  const [seriesJump, setSeriesJump] = useState<SeriesJumpRequest | null>(null);
 
   const orderedShelves = useMemo(() => sortShelves(collections), [collections]);
+  const folderOptions = useMemo(() => getUniqueFolders(items), [items]);
   const hasManualOrder = useMemo(
     () => items.some((it) => it.sortOrder !== undefined),
     [items],
   );
+
+  const hasActiveFilters =
+    formatFilter !== 'all' ||
+    readFilter !== 'all' ||
+    locationFilter !== 'all' ||
+    folderFilter !== 'all' ||
+    groupBySeries;
 
   const shelfCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -172,7 +141,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [items, progressMap]);
 
   const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
     const list = items.filter((it) => {
       if (activeTab.startsWith('col:')) {
         const cid = activeTab.slice(4);
@@ -197,22 +165,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (locationFilter === 'cloud' && it.sourceKind !== 'cloud') return false;
       if (locationFilter === 'offline' && it.offlineState !== 'available-offline') return false;
 
-      if (q) {
-        const hay = `${it.title} ${it.series} ${it.author || ''} ${it.fileName} ${it.tags.join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (folderFilter !== 'all' && formatSourceFolder(it) !== folderFilter) return false;
+
       return true;
     });
     return sortLibraryItems(list);
-  }, [items, activeTab, activeShelfObj, comicSub, formatFilter, readFilter, locationFilter, search, progressMap]);
-
-  const effective3DActive = settings.use3DShelf && !session3DFallbackReason;
-  const activeShelfIdForView =
-    activeTab === 'all'
-      ? undefined
-      : activeTab === 'needs_review'
-        ? 'needs_review'
-        : activeTab.slice(4);
+  }, [items, activeTab, activeShelfObj, comicSub, formatFilter, readFilter, locationFilter, folderFilter, progressMap]);
 
   const currentBookEntry = useMemo(() => {
     if (continueItems.length > 0) return continueItems[0];
@@ -221,24 +179,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return { item: firstSorted, prog: progressMap.get(firstSorted.progressKey) };
   }, [continueItems, items, progressMap]);
 
-  const searchJumpBookId = useMemo(() => {
-    if (!search.trim() || filteredItems.length === 0) return null;
-    return filteredItems[0].id;
-  }, [search, filteredItems]);
+  const handleShowInSeries = (item: LibraryItem) => {
+    const seriesKey = item.seriesKey || (item.series || item.title).replace(/^DEMO:\s*/i, '').toLowerCase();
+    setSeriesJump({ seriesKey, itemId: item.id, nonce: Date.now() });
+    setMainTab('series');
+  };
 
-  const shelfBaseItems = useMemo(() => {
-    if (!search.trim() || !effective3DActive) return filteredItems;
-    // Keep the full active shelf in 3D when searching so Search jumps cleanly to the book's shelf page!
-    return sortLibraryItems(
-      items.filter((it) => {
-        if (activeTab.startsWith('col:')) {
-          return it.collectionIds.includes(activeTab.slice(4));
-        }
-        if (activeTab === 'needs_review') return it.section === 'needs_review';
-        return true;
-      }),
-    );
-  }, [search, effective3DActive, filteredItems, items, activeTab]);
+  const handleRememberSeries = (seriesKey: string, volIndex: number) => {
+    if (settings.lastSeriesKey === seriesKey && settings.lastSeriesVolIndex === volIndex) return;
+    onUpdateSettings({
+      ...settings,
+      lastSeriesKey: seriesKey,
+      lastSeriesVolIndex: volIndex,
+    });
+  };
+
+  const isMac =
+    typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || '');
 
   return (
     <>
@@ -265,6 +222,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </button>
           <button
             type="button"
+            className="top-search-trigger"
+            onClick={() => onSearchOpenChange(true)}
+            aria-label="Search books"
+          >
+            <Search size={14} aria-hidden="true" />
+            <span className="top-search-text">Search</span>
+            <kbd className="top-search-kbd" aria-hidden="true">
+              {isMac ? 'Cmd+K' : 'Ctrl+K'}
+            </kbd>
+          </button>
+          <button
+            type="button"
             className="top-nav-link"
             onClick={onOpenSettings}
           >
@@ -275,59 +244,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             className="btn-lilac"
             onClick={() => onOpenImport('local')}
           >
-            <Plus size={15} /> Add books
+            <Plus size={15} aria-hidden="true" /> Add books
           </button>
         </nav>
       </header>
 
       <main className="library-main">
-        {session3DFallbackReason && (
-          <div
-            className="notice-box warn"
-            style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}
-          >
-            <span>{session3DFallbackReason}</span>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ minHeight: 30, fontSize: '0.8rem' }}
-                onClick={onRetry3D}
-              >
-                Try 3D again
-              </button>
-              <button
-                type="button"
-                className="btn"
-                style={{ minHeight: 30, fontSize: '0.8rem' }}
-                onClick={onDismissFallback}
-              >
-                OK
-              </button>
-            </div>
-          </div>
-        )}
-
         {mainTab === 'series' ? (
           <SeriesView
             items={items}
             progressMap={progressMap}
+            initialSeriesKey={settings.lastSeriesKey}
+            initialVolIndex={settings.lastSeriesVolIndex}
+            jumpRequest={seriesJump}
+            onRememberSeries={handleRememberSeries}
             onOpenItem={onOpenItem}
             onAddBooks={() => onOpenImport('local')}
           />
         ) : items.length === 0 ? (
           <section className="empty-editorial" aria-label="Empty library">
             <div className="empty-editorial-inner">
-              <h2 className="editorial-display">YOUR SHELF IS EMPTY</h2>
-              <p style={{ margin: 0, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              <h2 className="editorial-display">Your shelf is empty</h2>
+              <p className="empty-editorial-copy">
                 Add comics, manga, ebooks, or PDFs you already own from this device or Google Drive. Everything stays private and readable without internet.
               </p>
-              <div className="empty-actions" style={{ justifyContent: 'flex-start' }}>
+              <div className="empty-actions">
                 <button type="button" className="btn-lilac" onClick={() => onOpenImport('local')}>
-                  <Upload size={15} /> Add books
+                  <Upload size={15} aria-hidden="true" /> Add books
                 </button>
                 <button type="button" className="btn" onClick={() => onOpenImport('cloud')}>
-                  <Cloud size={15} /> Google Drive
+                  <Cloud size={15} aria-hidden="true" /> Google Drive
                 </button>
                 <button
                   type="button"
@@ -335,15 +281,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   disabled={demoLoading}
                   onClick={onLoadDemo}
                 >
-                  <BookOpen size={15} /> {demoLoading ? 'Creating sample books…' : 'Try sample books'}
+                  <BookOpen size={15} aria-hidden="true" />
+                  <span>{demoLoading ? 'Creating sample books' : 'Try sample books'}</span>
                 </button>
               </div>
               <div className="empty-formats">
                 CBZ, CBR, CB7, CBT, image folders, PDF, EPUB, and TXT. Drop files anywhere on this window.
               </div>
             </div>
-            <div className="empty-editorial-art" data-liquid-surface="">
-              <img src={EMPTY_STUDY_ART} alt="Illustrated bookshelf and solar system diagram" />
+            <div className="empty-editorial-figure">
+              <EmptyLineFigure variant="shelf" />
             </div>
           </section>
         ) : (
@@ -352,11 +299,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <ParallaxHero
                 item={currentBookEntry.item}
                 progress={currentBookEntry.prog}
-                effectsEnabled={effectsEnabled}
-                tiltEnabled={settings.enableTiltParallax}
-                onToggleTilt={(enabled) =>
-                  onUpdateSettings({ ...settings, enableTiltParallax: enabled })
-                }
                 onContinue={onOpenItem}
               />
             )}
@@ -368,7 +310,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   className={`tab-btn ${activeTab === 'all' ? 'active' : ''}`}
                   onClick={() => setActiveTab('all')}
                 >
-                  All <span className="tab-count">{shelfCounts.all}</span>
+                  <span>All</span>
+                  <span className="tab-count">{shelfCounts.all}</span>
                 </button>
                 {orderedShelves.map((c) => (
                   <button
@@ -377,7 +320,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     className={`tab-btn ${activeTab === `col:${c.id}` ? 'active' : ''}`}
                     onClick={() => setActiveTab(`col:${c.id}`)}
                   >
-                    {c.name} <span className="tab-count">{shelfCounts.map.get(c.id) || 0}</span>
+                    <span>{c.name}</span>
+                    <span className="tab-count">{shelfCounts.map.get(c.id) || 0}</span>
                   </button>
                 ))}
                 <button
@@ -385,40 +329,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   className={`tab-btn ${activeTab === 'needs_review' ? 'active' : ''}`}
                   onClick={() => setActiveTab('needs_review')}
                 >
-                  Not sure what these are <span className="tab-count">{shelfCounts.needsReview}</span>
+                  <span>Not sure what these are</span>
+                  <span className="tab-count">{shelfCounts.needsReview}</span>
                 </button>
               </nav>
 
               <div className="search-controls">
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    className="input"
-                    placeholder="Find title, series, author…"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    aria-label="Search library"
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="toggle-3d"
-                  aria-pressed={effective3DActive}
-                  onClick={() => {
-                    if (session3DFallbackReason) {
-                      onRetry3D();
-                    } else {
-                      onUpdateSettings({
-                        ...settings,
-                        use3DShelf: !settings.use3DShelf,
-                        autoFallbackReason: undefined,
-                      });
-                    }
-                  }}
-                  title="Switch between 3D shelf and simple grid"
-                >
-                  <Box size={15} /> {effective3DActive ? '3D' : '2D'}
-                </button>
                 {watchedFolders.length > 0 && (
                   <button
                     type="button"
@@ -427,7 +343,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     aria-label="Check watched folders for new books"
                     title="Check watched folders"
                   >
-                    <RefreshCw size={17} />
+                    <RefreshCw size={17} aria-hidden="true" />
                   </button>
                 )}
                 <button
@@ -437,32 +353,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   aria-label="Edit shelf labels"
                   title="Edit shelf labels"
                 >
-                  <FolderCog size={17} />
+                  <FolderCog size={17} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  className={`icon-btn ${showFilters ? 'active' : ''}`}
+                  className={`icon-btn ${showFilters || hasActiveFilters ? 'active' : ''}`}
                   onClick={() => setShowFilters((s) => !s)}
                   aria-label="Show filters"
                   title="Filters"
                 >
-                  <Filter size={17} />
+                  <Filter size={17} aria-hidden="true" />
                 </button>
-                {!effective3DActive && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() =>
-                      onUpdateSettings({
-                        ...settings,
-                        library2DMode: settings.library2DMode === 'grid' ? 'list' : 'grid',
-                      })
-                    }
-                    aria-label={settings.library2DMode === 'grid' ? 'Show as list' : 'Show as grid'}
-                  >
-                    {settings.library2DMode === 'grid' ? <List size={17} /> : <Grid2x2 size={17} />}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      library2DMode: settings.library2DMode === 'grid' ? 'list' : 'grid',
+                    })
+                  }
+                  aria-label={settings.library2DMode === 'grid' ? 'Show as list' : 'Show as grid'}
+                >
+                  {settings.library2DMode === 'grid' ? (
+                    <List size={17} aria-hidden="true" />
+                  ) : (
+                    <Grid2x2 size={17} aria-hidden="true" />
+                  )}
+                </button>
               </div>
             </div>
 
@@ -479,7 +397,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     key={id}
                     type="button"
                     className={`btn ${comicSub === id ? 'btn-primary' : ''}`}
-                    style={{ minHeight: 32, padding: '0 10px', fontSize: '0.82rem' }}
                     onClick={() => setComicSub(id)}
                   >
                     {label}
@@ -490,39 +407,42 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             {manageShelvesOpen && (
               <section className="filters-drawer" aria-label="Edit shelf labels">
-                <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong>Shelf labels (English, हिंदी, मराठी, 日本語 supported)</strong>
-                  <button type="button" className="icon-btn" onClick={() => setManageShelvesOpen(false)} aria-label="Close shelf manager">
-                    <X size={16} />
+                <div className="drawer-head">
+                  <strong>Shelf labels (English, हिंदी, मराठी, 日本語)</strong>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setManageShelvesOpen(false)}
+                    aria-label="Close shelf manager"
+                  >
+                    <X size={16} aria-hidden="true" />
                   </button>
                 </div>
                 <form
+                  className="drawer-add-shelf"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!newShelfName.trim()) return;
                     onCreateCollection(newShelfName.trim());
                     setNewShelfName('');
                   }}
-                  style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, flexWrap: 'wrap' }}
                 >
                   <input
                     className="input"
-                    style={{ maxWidth: 280 }}
-                    placeholder="New shelf label (e.g. Fiction, मराठी, 漫画)…"
+                    placeholder="New shelf label (e.g. Fiction, मराठी, 漫画)"
                     value={newShelfName}
                     onChange={(e) => setNewShelfName(e.target.value)}
                     aria-label="New shelf label"
                   />
                   <button type="submit" className="btn btn-primary">
-                    <Plus size={15} /> Add shelf
+                    <Plus size={15} aria-hidden="true" /> Add shelf
                   </button>
                 </form>
-                <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="drawer-shelf-list">
                   {orderedShelves.map((shelf, idx) => (
                     <div key={shelf.id} className="import-result-row">
                       <input
-                        className="input"
-                        style={{ maxWidth: 240, minHeight: 32 }}
+                        className="input drawer-shelf-input"
                         defaultValue={shelf.name}
                         aria-label={`Shelf name ${shelf.name}`}
                         onBlur={(e) => {
@@ -530,8 +450,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           if (v && v !== shelf.name) onRenameCollection(shelf.id, v);
                         }}
                       />
-                      <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                        <span className="subtle tabular" style={{ fontSize: '0.78rem', marginRight: 6 }}>
+                      <div className="drawer-shelf-actions">
+                        <span className="subtle tabular">
                           {shelfCounts.map.get(shelf.id) || 0} books
                         </span>
                         <button
@@ -541,7 +461,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           onClick={() => onReorderCollection(shelf.id, -1)}
                           aria-label={`Move ${shelf.name} up`}
                         >
-                          <ArrowUp size={15} />
+                          <ArrowUp size={15} aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -550,12 +470,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           onClick={() => onReorderCollection(shelf.id, 1)}
                           aria-label={`Move ${shelf.name} down`}
                         >
-                          <ArrowDown size={15} />
+                          <ArrowDown size={15} aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           className="btn btn-danger"
-                          style={{ minHeight: 30, padding: '0 8px', fontSize: '0.78rem' }}
                           onClick={() => {
                             const fallback = orderedShelves.find((x) => x.id !== shelf.id)?.id;
                             onDeleteCollection(shelf.id, fallback);
@@ -563,7 +482,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           }}
                           title="Removes only the shelf label; books move safely."
                         >
-                          <Trash2 size={13} /> Delete
+                          <Trash2 size={13} aria-hidden="true" /> Delete
                         </button>
                       </div>
                     </div>
@@ -575,8 +494,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {showFilters && (
               <div className="filters-drawer">
                 <div className="field">
-                  <label>File type</label>
-                  <select className="select" value={formatFilter} onChange={(e) => setFormatFilter(e.target.value)}>
+                  <label htmlFor="filter-format">File type</label>
+                  <select
+                    id="filter-format"
+                    className="select"
+                    value={formatFilter}
+                    onChange={(e) => setFormatFilter(e.target.value)}
+                  >
                     <option value="all">All types</option>
                     <option value="cbz">CBZ</option>
                     <option value="cbr">CBR</option>
@@ -590,8 +514,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </select>
                 </div>
                 <div className="field">
-                  <label>Reading status</label>
-                  <select className="select" value={readFilter} onChange={(e) => setReadFilter(e.target.value as typeof readFilter)}>
+                  <label htmlFor="filter-status">Reading status</label>
+                  <select
+                    id="filter-status"
+                    className="select"
+                    value={readFilter}
+                    onChange={(e) => setReadFilter(e.target.value as typeof readFilter)}
+                  >
                     <option value="all">Any status</option>
                     <option value="unread">Not started</option>
                     <option value="reading">Reading</option>
@@ -599,18 +528,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </select>
                 </div>
                 <div className="field">
-                  <label>Where it is stored</label>
-                  <select className="select" value={locationFilter} onChange={(e) => setLocationFilter(e.target.value as typeof locationFilter)}>
+                  <label htmlFor="filter-location">Where it is stored</label>
+                  <select
+                    id="filter-location"
+                    className="select"
+                    value={locationFilter}
+                    onChange={(e) => setLocationFilter(e.target.value as typeof locationFilter)}
+                  >
                     <option value="all">Everywhere</option>
                     <option value="local">On this device</option>
                     <option value="cloud">Linked online</option>
                     <option value="offline">Ready without internet</option>
                   </select>
                 </div>
-                <label className="check-row" style={{ alignSelf: 'end', paddingBottom: 6 }}>
+                <div className="field">
+                  <label htmlFor="filter-folder">Folder</label>
+                  <select
+                    id="filter-folder"
+                    className="select"
+                    value={folderFilter}
+                    onChange={(e) => setFolderFilter(e.target.value)}
+                  >
+                    <option value="all">All folders</option>
+                    {folderOptions.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="check-row" style={{ alignSelf: 'end', paddingBottom: 4 }}>
                   <div className="check-row-text">
                     <strong>Group by series</strong>
-                    <span>Keeps books from the same series together in 2D view.</span>
+                    <span>Keeps volumes from the same series together.</span>
                   </div>
                   <input
                     type="checkbox"
@@ -618,51 +568,52 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     onChange={(e) => setGroupBySeries(e.target.checked)}
                   />
                 </label>
-                {hasManualOrder && (
-                  <div style={{ display: 'flex', alignItems: 'end' }}>
-                    <button type="button" className="btn" onClick={onResetSortOrder}>
-                      Sort by series &amp; volume again
-                    </button>
+                {(hasActiveFilters || hasManualOrder) && (
+                  <div className="drawer-filter-actions">
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setFormatFilter('all');
+                          setReadFilter('all');
+                          setLocationFilter('all');
+                          setFolderFilter('all');
+                          setGroupBySeries(false);
+                        }}
+                      >
+                        Clear filters
+                      </button>
+                    )}
+                    {hasManualOrder && (
+                      <button type="button" className="btn" onClick={onResetSortOrder}>
+                        Sort by series and volume
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {filteredItems.length === 0 && !effective3DActive ? (
-              <div className="notice-box" style={{ textAlign: 'center', padding: 24 }}>
-                No books match those filters.
+            {filteredItems.length === 0 ? (
+              <div className="empty-filter-state">
+                <EmptyLineFigure variant="search" />
+                <strong>No books match those filters</strong>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setFormatFilter('all');
+                    setReadFilter('all');
+                    setLocationFilter('all');
+                    setFolderFilter('all');
+                    setComicSub('all');
+                    setActiveTab('all');
+                  }}
+                >
+                  Show all books
+                </button>
               </div>
-            ) : effective3DActive ? (
-              <Bookshelf3D
-                items={shelfBaseItems}
-                shelves={orderedShelves}
-                activeShelfId={activeShelfIdForView}
-                jumpToBookId={searchJumpBookId}
-                progressMap={progressMap}
-                shelfStyle={settings.shelfStyle}
-                spineStyle={settings.spineStyle}
-                showRoomDecorations={settings.showRoomDecorations}
-                reduceAnimations={settings.reduceAnimations}
-                qualityMode={settings.qualityMode}
-                enableParallax={effectsEnabled}
-                customPosters={settings.customPosters}
-                onQualityDetected={onQualityDetected}
-                onCustomPosterChanged={onCustomPosterChanged}
-                onOpen={onOpenItem}
-                onDetails={onDetailsItem}
-                onMoveToShelf={onMoveToShelf}
-                onReorder={onReorder}
-                onRenameShelf={onRenameCollection}
-                onCreateShelf={onCreateCollection}
-                onReorderShelf={onReorderCollection}
-                onDeleteShelf={(id, target) => {
-                  onDeleteCollection(id, target);
-                  if (activeTab === `col:${id}`) setActiveTab('all');
-                }}
-                onFallbackTo2D={onFallbackTo2D}
-                registerBackHandler={registerShelfBackHandler}
-                onSubOverlayChange={onShelfOverlayChange}
-              />
             ) : (
               <LibraryGrid2D
                 items={filteredItems}
@@ -671,12 +622,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 mode={settings.library2DMode}
                 density={settings.density}
                 groupBySeries={groupBySeries}
-                showShelfHeadings={activeTab === 'all' && !search.trim()}
+                showShelfHeadings={activeTab === 'all' && folderFilter === 'all' && !hasActiveFilters}
                 onOpen={onOpenItem}
                 onDetails={onDetailsItem}
                 onReorder={onReorder}
                 onMoveToShelf={onMoveToShelf}
                 onRenameShelf={onRenameCollection}
+                onReorderShelf={onReorderCollection}
               />
             )}
           </>
@@ -687,6 +639,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <span>{APP_CONFIG.name}</span>
         <span>{APP_CONFIG.authorCredit}</span>
       </footer>
+
+      <GlobalSearch
+        open={searchOpen}
+        items={items}
+        progressMap={progressMap}
+        onOpenChange={onSearchOpenChange}
+        onOpenItem={onOpenItem}
+        onShowInSeries={handleShowInSeries}
+      />
     </>
   );
 };

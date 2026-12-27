@@ -7,11 +7,8 @@ import type {
   LibraryDensity,
   LibraryItem,
   PageBarPosition,
-  QualityMode,
   ReadingDirection,
   ReadingStats,
-  ShelfStyle,
-  SpineStyle,
   TapZoneAction,
   ThemeMode,
 } from '../types/library';
@@ -31,7 +28,6 @@ import { freeUpSpaceFromFolder } from '../core/freeUpSpace';
 
 interface SettingsViewProps {
   settings: AppSettings;
-  activeQuality?: 'high' | 'medium' | 'low';
   stats: ReadingStats;
   items: LibraryItem[];
   onUpdateSettings: (next: AppSettings) => void;
@@ -53,7 +49,6 @@ function formatBytes(bytes: number): string {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
-  activeQuality,
   stats,
   items,
   onUpdateSettings,
@@ -250,36 +245,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <label className="check-row">
               <div className="check-row-text">
-                <strong>Show the 3D wooden bookshelf</strong>
-                <span>Turn off to use the simple flat grid instead.</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.use3DShelf}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, use3DShelf: e.target.checked, autoFallbackReason: undefined })
-                }
-              />
-            </label>
-
-            <label className="check-row">
-              <div className="check-row-text">
-                <strong>Show room decorations</strong>
-                <span>Shows the loft floor, rug, window light, lamp, desk, globe, telescope, chess, solar system, clock, armchair, and posters.</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.showRoomDecorations}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, showRoomDecorations: e.target.checked })
-                }
-              />
-            </label>
-
-            <label className="check-row">
-              <div className="check-row-text">
                 <strong>Visual effects</strong>
-                <span>Liquid cover ripples, gentle parallax, and dot transitions. Turns off automatically on low power or reduced motion.</span>
+                <span>Liquid cover ripples and dot transitions when opening books. Turns off automatically for reduced motion.</span>
               </div>
               <input
                 type="checkbox"
@@ -290,91 +257,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
 
-            <label className="check-row">
-              <div className="check-row-text">
-                <strong>Phone tilt depth</strong>
-                <span>Shifts the top hero cover slightly as you tilt your phone. Asks permission on iPhone only when turned on.</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.enableTiltParallax}
-                onChange={async (e) => {
-                  if (!e.target.checked) {
-                    onUpdateSettings({ ...settings, enableTiltParallax: false });
-                    return;
-                  }
-                  const devOri = DeviceOrientationEvent as unknown as {
-                    requestPermission?: () => Promise<'granted' | 'denied'>;
-                  };
-                  if (typeof devOri?.requestPermission === 'function') {
-                    try {
-                      const res = await devOri.requestPermission();
-                      if (res !== 'granted') {
-                        onNotify('warn', 'Motion permission was declined.');
-                        return;
-                      }
-                    } catch {
-                      onNotify('warn', 'Could not enable phone tilt.');
-                      return;
-                    }
-                  }
-                  onUpdateSettings({ ...settings, enableTiltParallax: true });
-                }}
-              />
-            </label>
-
             <div className="setting-row">
-              <div className="setting-row-meta">
-                <strong>3D quality</strong>
-                <span>
-                  Currently running: {(activeQuality ?? (settings.qualityMode === 'auto' ? 'high' : settings.qualityMode)).toUpperCase()}. Lowers shadows and extra props before switching to 2D.
-                </span>
-              </div>
-              <select
-                className="select"
-                style={{ width: 'auto', minWidth: 160 }}
-                value={settings.qualityMode}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, qualityMode: e.target.value as QualityMode })
-                }
-              >
-                <option value="auto">Automatic</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </select>
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-row-meta"><strong>Shelf material</strong></div>
-              <select
-                className="select"
-                style={{ width: 'auto', minWidth: 160 }}
-                value={settings.shelfStyle}
-                onChange={(e) => onUpdateSettings({ ...settings, shelfStyle: e.target.value as ShelfStyle })}
-              >
-                <option value="wood">Worn wood</option>
-                <option value="metal">Dark metal</option>
-                <option value="minimal">Plain dark</option>
-              </select>
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-row-meta"><strong>Book spine style</strong></div>
-              <select
-                className="select"
-                style={{ width: 'auto', minWidth: 160 }}
-                value={settings.spineStyle}
-                onChange={(e) => onUpdateSettings({ ...settings, spineStyle: e.target.value as SpineStyle })}
-              >
-                <option value="classic">Ruled bands</option>
-                <option value="clean">Plain</option>
-                <option value="textured">Cloth grain</option>
-              </select>
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-row-meta"><strong>2D grid size</strong></div>
+              <div className="setting-row-meta"><strong>Shelf cover size</strong></div>
               <select
                 className="select"
                 style={{ width: 'auto', minWidth: 160 }}

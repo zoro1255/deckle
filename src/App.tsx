@@ -50,6 +50,7 @@ import {
 import { installDemoLibrary } from './core/demoLibrary';
 import { importFilesBatch, importLooseImageSet, importSingleFile } from './core/importer';
 import { scanDirectoryHandle } from './core/freeUpSpace';
+import { buildFolderLocation } from './core/librarySearch';
 import { detectFormatBySignature } from './core/formatDetection';
 import { detectPlatformCapabilities, isImageLikeBatch } from './core/platform';
 import {
@@ -67,13 +68,6 @@ import { SettingsView } from './components/SettingsView';
 import { ReaderView } from './components/ReaderView';
 import { ToastHost, type ToastItem } from './components/ToastHost';
 import { EffectsLayer, type EffectsLayerHandle } from './components/EffectsLayer';
-import {
-  detectInitialQualityTier,
-  resolveQualityTier,
-  shouldEnableVisualEffects,
-  type EffectiveQuality,
-} from './core/qualityTier';
-import type { PosterSlotId } from './core/studyPosters';
 
 interface ImportJobState {
   done: number;
@@ -93,10 +87,8 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [stats, setStats] = useState<ReadingStats>(DEFAULT_STATS);
 
-  // Session-only 3D fallback so one slow moment never permanently disables 3D (B2)
-  const [session3DFallbackReason, setSession3DFallbackReason] = useState<string | null>(null);
-  const [autoQuality, setAutoQuality] = useState<EffectiveQuality>(() => detectInitialQualityTier());
   const effectsRef = useRef<EffectsLayerHandle | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const [importOpen, setImportOpen] = useState<false | 'local' | 'cloud' | 'remote'>(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -104,7 +96,6 @@ export function App() {
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
   const [ephemeralFile, setEphemeralFile] = useState<File | null>(null);
   const [readerSubOpen, setReaderSubOpen] = useState(false);
-  const [shelfSubOpen, setShelfSubOpen] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
   const [globalDrag, setGlobalDrag] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -117,7 +108,6 @@ export function App() {
   collectionsRef.current = collections;
 
   const readerBackRef = useRef<(() => boolean) | null>(null);
-  const shelfBackRef = useRef<(() => boolean) | null>(null);
   const pushedDepthRef = useRef(0);
   const skipPopRef = useRef(0);
 
@@ -173,6 +163,10 @@ export function App() {
       setActiveItem(null);
       return true;
     }
+    if (searchOpen) {
+      setSearchOpen(false);
+      return true;
+    }
     if (importOpen) {
       setImportOpen(false);
       return true;
@@ -185,11 +179,8 @@ export function App() {
       setDetailsItem(null);
       return true;
     }
-    if (shelfSubOpen && shelfBackRef.current) {
-      return shelfBackRef.current();
-    }
     return false;
-  }, [activeItem, importOpen, settingsOpen, detailsItem, shelfSubOpen]);
+  }, [activeItem, searchOpen, importOpen, settingsOpen, detailsItem]);
 
   const closeTopRef = useRef(closeTopOverlay);
   closeTopRef.current = closeTopOverlay;
@@ -197,8 +188,7 @@ export function App() {
   const desiredOverlayDepth =
     (activeItem ? 1 : 0) +
     (activeItem && readerSubOpen ? 1 : 0) +
-    (importOpen || settingsOpen || detailsItem ? 1 : 0) +
-    (!activeItem && shelfSubOpen ? 1 : 0);
+    (searchOpen || importOpen || settingsOpen || detailsItem ? 1 : 0);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.history === 'undefined') return;
@@ -255,9 +245,16 @@ export function App() {
           isImageLikeBatch(entries.map((e) => e.file.name)) &&
           (opts.asImageFolderName || entries.length > 1)
         ) {
+          const folderName = opts.asImageFolderName || entries[0].file.name.replace(/\.[^.]+$/, '');
           const res = await importLooseImageSet(
             entries.map((e) => e.file),
-            opts.asImageFolderName || entries[0].file.name.replace(/\.[^.]+$/, ''),
+            folderName,
+            undefined,
+            {
+              sourceFolder: entries[0].sourceFolder ?? folderName,
+              sourceRelativePath: entries[0].sourceRelativePath ?? folderName,
+              sourceFolderStatus: entries[0].sourceFolderStatus ?? 'recorded',
+            },
           );
           if (res.item) {
             const firstComicsShelf = collectionsRef.current.find((c) => c.systemKind === 'comics');
@@ -472,7 +469,7 @@ export function App() {
       const entries: ImportQueueEntry[] = [];
       let gotHandle = false;
 
-      if (caps.hasFileSystemAccess) {
+      if (typeof getComputedStyle !== 'undefined') {
         for (const dtItem of dtItems) {
           const getHandle = (
             dtItem as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
@@ -484,20 +481,28 @@ export function App() {
               gotHandle = true;
               const dirHandle = handle as FileSystemDirectoryHandle;
               const dirKey = `dir-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-              await saveDirHandle(dirKey, dirHandle.name, dirHandle);
+              if (caps.hasFileSystemAccess) await saveDirHandle(dirKey, dirHandle.name, dirHandle);
               const scanned = await scanDirectoryHandle(dirHandle);
               for (const s of scanned) {
+                const loc = buildFolderLocation(dirHandle.name, s.relativePath);
                 entries.push({
                   file: s.file,
-                  handle: s.handle,
-                  dirHandleKey: dirKey,
+                  handle: caps.hasFileSystemAccess ? s.handle : undefined,
+                  dirHandleKey: caps.hasFileSystemAccess ? dirKey : undefined,
                   relativePath: s.relativePath,
+                  sourceFolder: loc.sourceFolder ?? dirHandle.name,
+                  sourceRelativePath: loc.sourceRelativePath ?? s.relativePath,
+                  sourceFolderStatus: 'recorded',
                 });
               }
             } else if (handle?.kind === 'file') {
               gotHandle = true;
               const fh = handle as FileSystemFileHandle;
-              entries.push({ file: await fh.getFile(), handle: fh });
+              entries.push({
+                file: await fh.getFile(),
+                handle: caps.hasFileSystemAccess ? fh : undefined,
+                sourceFolderStatus: 'not-shared-by-browser',
+              });
             }
           } catch {
             // Fall through to File fallback
@@ -507,7 +512,21 @@ export function App() {
 
       if (!gotHandle || entries.length === 0) {
         const dropped = Array.from(e.dataTransfer.files);
-        if (dropped.length > 0) void startBatchImport(dropped.map((file) => ({ file })), { linkOnly: false });
+        if (dropped.length > 0) {
+          void startBatchImport(
+            dropped.map((file) => {
+              const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+              const loc = rel ? buildFolderLocation(undefined, rel) : {};
+              return {
+                file,
+                sourceFolder: loc.sourceFolder,
+                sourceRelativePath: loc.sourceRelativePath,
+                sourceFolderStatus: loc.sourceFolder ? 'recorded' : 'not-shared-by-browser',
+              };
+            }),
+            { linkOnly: false },
+          );
+        }
         return;
       }
       void startBatchImport(entries, { linkOnly: caps.hasFileSystemAccess });
@@ -535,20 +554,28 @@ export function App() {
     void saveSettings(next);
   }, []);
 
-  const handleFallbackTo2D = useCallback((reason: string) => {
-    setSession3DFallbackReason(reason);
-  }, []);
-
-  const handleRetry3D = useCallback(() => {
-    setSession3DFallbackReason(null);
-    if (!settings.use3DShelf) {
-      handleUpdateSettings({ ...settings, use3DShelf: true, autoFallbackReason: undefined });
-    }
-  }, [settings, handleUpdateSettings]);
-
-  const handleDismissFallback = useCallback(() => {
-    setSession3DFallbackReason(null);
-  }, []);
+  // Global search shortcut: "/" or Ctrl/Cmd+K on every non-reader screen
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeItem) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeItem]);
 
   const handleLoadDemo = async () => {
     setDemoLoading(true);
@@ -743,7 +770,7 @@ export function App() {
         const res = await checkWatchedFolder(wf);
         nextFolders.push(res.folder);
         for (const f of res.newFiles) {
-          const item = await addCloudFileToLibrary(f, rolling, collectionsRef.current);
+          const item = await addCloudFileToLibrary(f, rolling, collectionsRef.current, wf.folderName);
           added.push(item);
           rolling.push(item);
           totalNew++;
@@ -780,8 +807,11 @@ export function App() {
     notify('info', `Removed downloaded copy of "${item.title}". Your reading spot is safe.`);
   };
 
-  const effectiveQuality = resolveQualityTier(settings.qualityMode, autoQuality);
-  const effectsEnabled = shouldEnableVisualEffects(settings, effectiveQuality);
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const effectsEnabled =
+    settings.visualEffects && !settings.reduceAnimations && !prefersReducedMotion;
 
   const openWithDither = useCallback(
     (item: LibraryItem) => {
@@ -801,17 +831,6 @@ export function App() {
     [effectsEnabled],
   );
 
-  const handleCustomPosterChanged = useCallback(
-    (slotId: PosterSlotId, blobKey: string | null) => {
-      const nextMap = { ...(settings.customPosters || {}) };
-      if (blobKey) nextMap[slotId] = blobKey;
-      else delete nextMap[slotId];
-      handleUpdateSettings({ ...settings, customPosters: nextMap });
-      notify('ok', blobKey ? 'Frame picture updated.' : 'Restored default artwork.');
-    },
-    [settings, handleUpdateSettings, notify],
-  );
-
   if (!ready) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100dvh', color: 'var(--text-muted)' }}>
@@ -828,12 +847,10 @@ export function App() {
         collections={collections}
         watchedFolders={watchedFolders}
         settings={settings}
-        effectsEnabled={effectsEnabled}
-        session3DFallbackReason={session3DFallbackReason}
+        searchOpen={searchOpen}
         demoLoading={demoLoading}
+        onSearchOpenChange={setSearchOpen}
         onUpdateSettings={handleUpdateSettings}
-        onQualityDetected={setAutoQuality}
-        onCustomPosterChanged={handleCustomPosterChanged}
         onOpenImport={(tab = 'local') => setImportOpen(tab)}
         onLoadDemo={() => void handleLoadDemo()}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -847,13 +864,6 @@ export function App() {
         onReorderCollection={handleReorderCollection}
         onDeleteCollection={handleDeleteCollection}
         onCheckWatchedFolders={() => void handleCheckWatchedFolders()}
-        onFallbackTo2D={handleFallbackTo2D}
-        onRetry3D={handleRetry3D}
-        onDismissFallback={handleDismissFallback}
-        registerShelfBackHandler={(fn) => {
-          shelfBackRef.current = fn;
-        }}
-        onShelfOverlayChange={setShelfSubOpen}
       />
 
       {importOpen && (
@@ -879,11 +889,13 @@ export function App() {
       {detailsItem && (
         <BookDetailsModal
           item={detailsItem}
+          allItems={items}
           progress={progressMap.get(detailsItem.progressKey)}
           collections={collections}
           onSaveItem={(updated, updateDir) => {
             void putItem(updated);
             setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+            setDetailsItem(updated);
             if (updateDir) {
               const ov: SeriesOverride = {
                 ...(seriesOverrides.find((s) => s.seriesKey === updated.seriesKey) ?? {
@@ -904,6 +916,10 @@ export function App() {
             }
             notify('ok', `Saved "${updated.title}".`);
           }}
+          onItemsUpdated={(updatedList) => {
+            const byId = new Map(updatedList.map((u) => [u.id, u]));
+            setItems((prev) => prev.map((it) => byId.get(it.id) ?? it));
+          }}
           onKeepOffline={(it) => void handleKeepOffline(it)}
           onRemoveOffline={(it) => void handleRemoveOffline(it)}
           onDelete={(it) => {
@@ -915,6 +931,7 @@ export function App() {
             setDetailsItem(null);
             openWithDither(it);
           }}
+          onNotify={notify}
           onClose={() => setDetailsItem(null)}
         />
       )}
@@ -922,7 +939,6 @@ export function App() {
       {settingsOpen && (
         <SettingsView
           settings={settings}
-          activeQuality={effectiveQuality}
           stats={stats}
           items={items}
           onUpdateSettings={handleUpdateSettings}

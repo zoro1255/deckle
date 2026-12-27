@@ -143,7 +143,7 @@ export const CloudBrowser: React.FC<CloudBrowserProps> = ({
       const picked = await provider.pickFiles(activeAccount.id);
       if (picked.length === 0) return;
       const added: LibraryItem[] = [];
-      for (const f of picked) added.push(await addCloudFileToLibrary(f, existingItems));
+      for (const f of picked) added.push(await addCloudFileToLibrary(f, existingItems, undefined, f.folderName));
       onItemsAdded(added);
       onNotify('ok', `Added ${added.length} book(s) from your drive.`);
     } catch (err) {
@@ -157,7 +157,10 @@ export const CloudBrowser: React.FC<CloudBrowserProps> = ({
     setLoading(true);
     try {
       const added: LibraryItem[] = [];
-      for (const f of chosen) added.push(await addCloudFileToLibrary(f, existingItems));
+      const folderLabel = breadcrumbs.map((b) => b.name).filter(Boolean).join(' / ');
+      for (const f of chosen) {
+        added.push(await addCloudFileToLibrary(f, existingItems, undefined, folderLabel || undefined));
+      }
       onItemsAdded(added);
       setSelectedIds(new Set());
       onNotify('ok', `Added ${added.length} book(s). They will only download when you open or save them.`);

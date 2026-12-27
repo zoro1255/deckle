@@ -7,7 +7,7 @@ export const APP_CONFIG = {
   shortName: 'Deckle',
   authorCredit: 'Developed by zoro',
   tagline: 'Local and cloud reader for comics, manga, books, and PDFs',
-  version: '0.3.1',
+  version: '0.4.0',
   dbName: 'panelshelf-db', // Kept stable so existing saved libraries are preserved
   dbVersion: 3,
   opfsDirName: 'panelshelf-blobs',
@@ -26,13 +26,6 @@ export const APP_CONFIG = {
   /** Maximum cover thumbnail dimensions stored in IndexedDB (small to keep storage lean). */
   thumbnailMaxWidth: 240,
   thumbnailMaxHeight: 360,
-
-  /** Default page-size when paginating the 3D bookshelf for large libraries. */
-  shelf3DBooksPerPage: 60,
-  /** Number of books per physical shelf row in 3D view. */
-  shelf3DBooksPerRow: 12,
-  /** If 3D FPS drops below this average for several seconds, auto-fallback to 2D. */
-  shelf3DMinFpsThreshold: 18,
 
   /** Supported local/cloud extensions. */
   supportedExtensions: [

@@ -1,0 +1,199 @@
+import type { LibraryItem, ReadingProgress } from '../types/library';
+import { naturalCompare } from './formatDetection';
+
+export type VolumeReadState = 'unread' | 'reading' | 'read';
+
+/**
+ * Formats the folder or origin path recorded for a book without ever guessing.
+ */
+export function formatSourceFolder(item: Pick<LibraryItem, 'sourceFolder' | 'sourceRelativePath' | 'sourceFolderStatus' | 'sourceKind' | 'isDemo' | 'cloudRef'>): string {
+  const folder = item.sourceFolder?.trim() || item.cloudRef?.folderName?.trim() || item.cloudRef?.remotePath?.trim();
+  if (folder) return folder;
+  if (item.sourceFolderStatus === 'sample' || item.isDemo) return 'Sample book';
+  if (item.sourceFolderStatus === 'not-shared-by-browser') return 'Folder not shared by the browser';
+  if (item.sourceKind === 'cloud') return 'Drive folder not recorded';
+  return 'Folder not recorded';
+}
+
+/**
+ * Splits a relative file path (e.g. "Manga/Naruto/vol-01.cbz") into its folder ("Manga/Naruto").
+ */
+export function extractFolderFromRelativePath(relPath: string | undefined | null): string | undefined {
+  if (!relPath) return undefined;
+  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash <= 0) return undefined;
+  return normalized.slice(0, lastSlash);
+}
+
+/**
+ * Builds the saved folder + path pair for a file picked or dropped from a folder.
+ */
+export function buildFolderLocation(
+  rootName: string | undefined,
+  relativePath: string | undefined,
+): { sourceFolder?: string; sourceRelativePath?: string } {
+  const cleanRel = relativePath?.replace(/\\/g, '/').replace(/^\/+/, '');
+  const cleanRoot = rootName?.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (cleanRel) {
+    const fullRel = cleanRoot && !cleanRel.startsWith(`${cleanRoot}/`) && cleanRel !== cleanRoot
+      ? `${cleanRoot}/${cleanRel}`
+      : cleanRel;
+    const folder = extractFolderFromRelativePath(fullRel) || cleanRoot;
+    return { sourceFolder: folder, sourceRelativePath: fullRel };
+  }
+  if (cleanRoot) return { sourceFolder: cleanRoot, sourceRelativePath: cleanRoot };
+  return {};
+}
+
+/**
+ * Returns sorted distinct recorded folder names for the Library folder filter.
+ */
+export function getUniqueFolders(items: LibraryItem[]): string[] {
+  const set = new Set<string>();
+  for (const it of items) {
+    const label = formatSourceFolder(it);
+    if (
+      label &&
+      label !== 'Sample book' &&
+      label !== 'Folder not shared by the browser' &&
+      label !== 'Folder not recorded' &&
+      label !== 'Drive folder not recorded'
+    ) {
+      set.add(label);
+    }
+  }
+  return Array.from(set).sort(naturalCompare);
+}
+
+function normalizeText(value: string | undefined | null): string {
+  return (value ?? '').normalize('NFC').toLocaleLowerCase();
+}
+
+/**
+ * Unicode-safe search across title, series, volume/issue number, author, file name, and folder.
+ * Supports English, Hindi, Marathi, and Japanese cleanly.
+ */
+export function matchesLibrarySearch(item: LibraryItem, rawQuery: string): boolean {
+  const q = normalizeText(rawQuery.trim());
+  if (!q) return true;
+  const folderLabel = formatSourceFolder(item);
+  const haystack = [
+    item.title,
+    item.series,
+    item.number ? `vol ${item.number} #${item.number}` : '',
+    item.volume ? `vol ${item.volume}` : '',
+    item.author,
+    item.fileName,
+    item.sourceFolder,
+    item.sourceRelativePath,
+    item.cloudRef?.folderName,
+    item.cloudRef?.remotePath,
+    folderLabel,
+    item.tags.join(' '),
+  ]
+    .filter(Boolean)
+    .map(normalizeText)
+    .join(' ');
+
+  // Support multi-word AND matching so "naruto 12" or "मंगा 3" narrows cleanly
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return tokens.every((t) => haystack.includes(t));
+}
+
+function parseSortableNumber(raw?: string): number {
+  if (!raw) return Number.POSITIVE_INFINITY;
+  const m = raw.match(/\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Sort volumes inside a series strictly by numeric volume, then issue number, then natural title.
+ */
+export function sortSeriesVolumes(volumes: LibraryItem[]): LibraryItem[] {
+  return [...volumes].sort((a, b) => {
+    const va = parseSortableNumber(a.volume ?? a.number);
+    const vb = parseSortableNumber(b.volume ?? b.number);
+    if (va !== vb) return va - vb;
+
+    const na = parseSortableNumber(a.number);
+    const nb = parseSortableNumber(b.number);
+    if (na !== nb) return na - nb;
+
+    return naturalCompare(a.title, b.title);
+  });
+}
+
+/**
+ * Parses a user-entered volume jump string (e.g. "12", "#12", "Vol. 12.5").
+ */
+export function parseVolumeNumber(input: string): number | null {
+  const cleaned = input.trim().replace(/^(?:vol\.?|volume|v|ch\.?|#)\s*/i, '');
+  if (!cleaned) return null;
+  const m = cleaned.match(/^\d+(?:\.\d+)?$/);
+  if (!m) return null;
+  const num = Number(m[0]);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+/**
+ * Finds the best index matching a typed volume number in a sorted series volume list.
+ */
+export function findVolumeIndexByNumber(sortedVolumes: LibraryItem[], targetNum: number): number {
+  const exactVol = sortedVolumes.findIndex((v) => {
+    const num = parseSortableNumber(v.volume ?? v.number);
+    return Number.isFinite(num) && num === targetNum;
+  });
+  if (exactVol >= 0) return exactVol;
+
+  const exactNum = sortedVolumes.findIndex((v) => {
+    const num = parseSortableNumber(v.number);
+    return Number.isFinite(num) && num === targetNum;
+  });
+  if (exactNum >= 0) return exactNum;
+
+  // Fallback to 1-based position only if integer is within range and volumes lack explicit numbers
+  const hasAnyExplicit = sortedVolumes.some(
+    (v) => Number.isFinite(parseSortableNumber(v.volume ?? v.number)),
+  );
+  if (!hasAnyExplicit && Number.isInteger(targetNum) && targetNum >= 1 && targetNum <= sortedVolumes.length) {
+    return targetNum - 1;
+  }
+  return -1;
+}
+
+/**
+ * Computes a ~7-volume slice centered around `activeIndex` so the series accordion stays fast.
+ */
+export function getAccordionWindow(
+  total: number,
+  activeIndex: number,
+  maxVisible = 7,
+): { start: number; end: number } {
+  if (total <= 0) return { start: 0, end: 0 };
+  if (total <= maxVisible) return { start: 0, end: total };
+  const clampedActive = Math.max(0, Math.min(total - 1, activeIndex));
+  const half = Math.floor(maxVisible / 2);
+  let start = clampedActive - half;
+  let end = start + maxVisible;
+  if (start < 0) {
+    start = 0;
+    end = maxVisible;
+  } else if (end > total) {
+    end = total;
+    start = total - maxVisible;
+  }
+  return { start, end };
+}
+
+export function getVolumeReadState(progress?: ReadingProgress): VolumeReadState {
+  if (!progress) return 'unread';
+  if (progress.finished || progress.percent >= 0.98) return 'read';
+  if (progress.percent > 0.01 || progress.pageIndex > 0) return 'reading';
+  return 'unread';
+}
+
+export function getVolumeDisplayLabel(item: LibraryItem, fallbackIndex: number): string {
+  const raw = item.volume || item.number;
+  return raw ? String(raw) : String(fallbackIndex + 1);
+}

@@ -38,7 +38,7 @@ interface SettingsViewProps {
   onClose: () => void;
 }
 
-const ACCENT_PRESETS = ['#b45a2b', '#3f6e78', '#9e4438', '#4f7a53', '#6b6257'];
+const ACCENT_PRESETS = ['#7b61d9', '#2855c7', '#e05336', '#2c7f5b', '#eab839'];
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 MB';

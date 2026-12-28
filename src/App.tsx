@@ -387,12 +387,12 @@ export function App() {
       metaTheme.setAttribute(
         'content',
         settings.theme === 'light'
-          ? '#f4f1ec'
+          ? '#f6f4ef'
           : settings.theme === 'sepia'
-            ? '#f0e4ce'
+            ? '#efe4cf'
             : settings.theme === 'amoled'
-              ? '#000000'
-              : '#181614',
+              ? '#050506'
+              : '#141416',
       );
     }
   }, [settings]);

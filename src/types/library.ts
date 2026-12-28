@@ -291,8 +291,8 @@ export interface BackupPayload {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'dark',
-  accentColor: '#c7a9f2',
+  theme: 'light',
+  accentColor: '#7b61d9',
   highContrast: false,
   uiScale: 1,
   library2DMode: 'grid',
@@ -316,7 +316,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     right: 'next',
   },
   enableSwipe: true,
-  enableWheelTurn: true,
+  enableWheelTurn: false,
   toolbar: {
     showBookmark: true,
     showDisplayFilters: true,

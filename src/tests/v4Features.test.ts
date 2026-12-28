@@ -3,11 +3,13 @@ import type { LibraryItem, ReadingProgress } from '../types/library';
 import {
   buildFolderLocation,
   extractFolderFromRelativePath,
+  filterFoldersByQuery,
   findVolumeIndexByNumber,
   formatSourceFolder,
   getAccordionWindow,
   getUniqueFolders,
   getVolumeReadState,
+  groupItemsByFolder,
   matchesLibrarySearch,
   parseVolumeNumber,
   sortSeriesVolumes,
@@ -152,5 +154,20 @@ describe('Source folder tracking & honest fallbacks', () => {
       makeItem({ isDemo: true }),
     ]);
     expect(folders).toEqual(['Books/Essays', 'Manga/Naruto']);
+  });
+
+  it('groups by folder and searches strictly by folder name (e.g. secret wars)', () => {
+    const sw1 = makeItem({ id: 'sw1', title: 'Issue 1', sourceFolder: 'Comics/Secret Wars', sourceFolderStatus: 'recorded' });
+    const sw2 = makeItem({ id: 'sw2', title: 'Issue 2', sourceFolder: 'Comics/Secret Wars', sourceFolderStatus: 'recorded' });
+    const other = makeItem({ id: 'o1', title: 'Secret Wars Notes', sourceFolder: 'Books/Essays', sourceFolderStatus: 'recorded' });
+    const unrec = makeItem({ id: 'u1', title: 'Older Book' });
+
+    const groups = groupItemsByFolder([other, sw2, unrec, sw1]);
+    expect(groups.map((g) => g.leafName)).toEqual(['Essays', 'Secret Wars', 'Folder not recorded']);
+
+    const hits = filterFoldersByQuery(groups, 'secret wars');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].folderPath).toBe('Comics/Secret Wars');
+    expect(hits[0].items.map((i) => i.id).sort()).toEqual(['sw1', 'sw2']);
   });
 });

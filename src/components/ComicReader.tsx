@@ -750,12 +750,8 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       );
       return;
     }
-    if (isWebtoon || !settings.enableWheelTurn || zoomRef.current > 1.05 || fitMode === 'fit-width' || fitMode === 'original') {
-      return;
-    }
-    if (Math.abs(e.deltaY) < 12) return;
-    e.preventDefault();
-    step(e.deltaY > 0 ? 1 : -1);
+    // Only Long strip uses vertical scrolling; single and double page never turn pages on wheel.
+    return;
   };
 
   useEffect(() => {

@@ -148,7 +148,7 @@ function wrapCanvasText(
   return lines;
 }
 
-/** Generate a crisp procedural cover image (used for DEMO items and fallback covers). */
+/** Generate a crisp poppy comic/manga cover image (used for DEMO items and fallback covers). */
 export async function generateProceduralCoverBlob(opts: {
   title: string;
   subtitle?: string;
@@ -167,89 +167,125 @@ export async function generateProceduralCoverBlob(opts: {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  const grad = ctx.createLinearGradient(0, 0, w, h);
-  grad.addColorStop(0, opts.baseColor);
-  grad.addColorStop(1, '#141210');
-  ctx.fillStyle = grad;
+  const seed = opts.patternSeed ?? hashString(opts.title);
+  const isMangaStyle = /manga|rtl/i.test(opts.badge || '');
+  const isComicStyle = /comic|strip|webtoon/i.test(opts.badge || '');
+
+  // Matte Risograph background (no muddy dark fade, no neon glow)
+  ctx.fillStyle = isMangaStyle ? '#f7f3ea' : opts.baseColor;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle geometric artwork
-  const seed = opts.patternSeed ?? hashString(opts.title);
-  ctx.save();
-  ctx.globalAlpha = 0.22;
-  ctx.fillStyle = opts.accentColor;
-  for (let i = 0; i < 6; i++) {
-    const cx = ((seed * (i + 3) * 97) % w);
-    const cy = ((seed * (i + 5) * 131) % (h * 0.72)) + h * 0.14;
-    const r = 40 + ((seed * (i + 2)) % 95);
+  // Subtle Ben-Day halftone dot screen via reusable pattern (fast on phones)
+  const patCanvas = document.createElement('canvas');
+  patCanvas.width = 16;
+  patCanvas.height = 16;
+  const pCtx = patCanvas.getContext('2d');
+  if (pCtx) {
+    pCtx.fillStyle = isMangaStyle ? '#171614' : '#f7f3ea';
+    pCtx.globalAlpha = isMangaStyle ? 0.08 : 0.14;
+    pCtx.beginPath();
+    pCtx.arc(4, 4, 2, 0, Math.PI * 2);
+    pCtx.arc(12, 12, 2, 0, Math.PI * 2);
+    pCtx.fill();
+    const pattern = ctx.createPattern(patCanvas, 'repeat');
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, w, h);
+    }
+  }
+
+  if (isMangaStyle) {
+    // Radiating sumi-ink speedlines + slanted obi banner
+    ctx.save();
+    ctx.strokeStyle = '#171614';
+    ctx.globalAlpha = 0.14;
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5 + Math.cos(ang) * 90, h * 0.36 + Math.sin(ang) * 90);
+      ctx.lineTo(w * 0.5 + Math.cos(ang) * w, h * 0.36 + Math.sin(ang) * h);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.fillStyle = opts.baseColor;
     ctx.beginPath();
-    if (i % 2 === 0) {
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    } else {
-      ctx.rect(cx - r * 0.7, cy - r * 0.7, r * 1.4, r * 1.4);
-    }
+    ctx.moveTo(0, h * 0.28);
+    ctx.lineTo(w, h * 0.19);
+    ctx.lineTo(w, h * 0.42);
+    ctx.lineTo(0, h * 0.51);
+    ctx.closePath();
     ctx.fill();
-  }
-  ctx.restore();
-
-  // Inner comic frame
-  ctx.strokeStyle = opts.accentColor;
-  ctx.globalAlpha = 0.5;
-  ctx.lineWidth = 3;
-  ctx.strokeRect(22, 22, w - 44, h - 44);
-  ctx.globalAlpha = 1;
-
-  // Spine crease shadow on left
-  const crease = ctx.createLinearGradient(0, 0, 22, 0);
-  crease.addColorStop(0, 'rgba(0,0,0,0.45)');
-  crease.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = crease;
-  ctx.fillRect(0, 0, 22, h);
-
-  // Top badge
-  if (opts.badge || opts.isDemo) {
-    const label = opts.isDemo ? `DEMO · ${opts.badge || 'SAMPLE'}` : opts.badge!;
-    ctx.font = '700 16px Inter, system-ui, sans-serif';
-    const tw = ctx.measureText(label).width;
-    ctx.fillStyle = opts.isDemo ? '#d97736' : opts.accentColor;
-    ctx.fillRect(36, 40, Math.min(w - 72, tw + 24), 30);
-    ctx.fillStyle = '#141210';
-    ctx.fillText(label, 48, 60, w - 96);
-  }
-
-  // Title
-  ctx.fillStyle = '#f8f4ed';
-  ctx.font = '700 38px Newsreader, Georgia, serif';
-  const titleLines = wrapCanvasText(ctx, opts.title, w - 76, 4);
-  let y = h * 0.42;
-  for (const line of titleLines) {
-    ctx.fillText(line, 38, y);
-    y += 46;
-  }
-
-  // Subtitle / author
-  if (opts.subtitle) {
+    ctx.strokeStyle = '#171614';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+  } else {
+    // Bold diagonal comic color block + geometric sun/planet
     ctx.fillStyle = opts.accentColor;
-    ctx.font = '500 20px Inter, system-ui, sans-serif';
-    const subLines = wrapCanvasText(ctx, opts.subtitle, w - 76, 2);
-    y += 14;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.62);
+    ctx.lineTo(w, h * 0.48);
+    ctx.lineTo(w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(w * (0.35 + ((seed % 30) / 100)), h * 0.34, isComicStyle ? 78 : 64, 0, Math.PI * 2);
+    ctx.fillStyle = isComicStyle ? '#eab839' : '#f7f3ea';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#171614';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Crisp outer comic ink border
+  ctx.strokeStyle = '#171614';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(14, 14, w - 28, h - 28);
+
+  // Corner issue badge
+  if (opts.badge || opts.isDemo) {
+    const label = opts.isDemo ? `SAMPLE · ${opts.badge || 'DEMO'}` : opts.badge!;
+    ctx.font = '800 16px Inter, system-ui, sans-serif';
+    const tw = ctx.measureText(label).width;
+    const bw = Math.min(w - 64, tw + 26);
+    ctx.fillStyle = opts.isDemo ? '#eab839' : '#f7f3ea';
+    ctx.fillRect(30, 32, bw, 32);
+    ctx.strokeStyle = '#171614';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(30, 32, bw, 32);
+    ctx.fillStyle = '#171614';
+    ctx.fillText(label, 42, 53, w - 84);
+  }
+
+  // Bold comic title strip
+  const titleStripY = isMangaStyle ? h * 0.56 : h * 0.58;
+  ctx.fillStyle = '#171614';
+  ctx.fillRect(14, titleStripY, w - 28, h - titleStripY - 14);
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '800 34px Inter, system-ui, sans-serif';
+  const titleLines = wrapCanvasText(ctx, opts.title.replace(/^DEMO:\s*/i, ''), w - 72, 3);
+  let y = titleStripY + 52;
+  for (const line of titleLines) {
+    ctx.fillText(line, 36, y);
+    y += 42;
+  }
+
+  if (opts.subtitle) {
+    ctx.fillStyle = isMangaStyle ? opts.accentColor : '#eab839';
+    ctx.font = '600 19px Inter, system-ui, sans-serif';
+    const subLines = wrapCanvasText(ctx, opts.subtitle, w - 72, 2);
+    y += 6;
     for (const line of subLines) {
-      ctx.fillText(line, 38, y);
-      y += 28;
+      ctx.fillText(line, 36, y);
+      y += 26;
     }
   }
-
-  // Bottom bar
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.fillRect(22, h - 76, w - 44, 54);
-  ctx.fillStyle = 'rgba(248,244,237,0.8)';
-  ctx.font = '600 15px Inter, system-ui, sans-serif';
-  ctx.fillText(
-    opts.isDemo ? 'SAMPLE BOOK' : 'NO COVER PICTURE',
-    38,
-    h - 43,
-    w - 76,
-  );
 
   return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(

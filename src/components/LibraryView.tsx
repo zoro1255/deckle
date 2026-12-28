@@ -25,9 +25,11 @@ import type {
   WatchedFolder,
 } from '../types/library';
 import { formatSourceFolder, getUniqueFolders } from '../core/librarySearch';
+import { POPPY_SHOWCASE_COVERS } from '../core/poppyCovers';
 import { sortLibraryItems, sortShelves } from '../core/shelfUtils';
 import { LibraryGrid2D } from './LibraryGrid2D';
 import { SeriesView, type SeriesJumpRequest } from './SeriesView';
+import { FoldersView } from './FoldersView';
 import { ParallaxHero } from './ParallaxHero';
 import { GlobalSearch } from './GlobalSearch';
 import { EmptyLineFigure } from './EmptyLineFigure';
@@ -83,7 +85,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onDeleteCollection,
   onCheckWatchedFolders,
 }) => {
-  const [mainTab, setMainTab] = useState<'library' | 'series'>('library');
+  const [mainTab, setMainTab] = useState<'library' | 'series' | 'folders'>('library');
   const [activeTab, setActiveTab] = useState<NavTab>('all');
   const [comicSub, setComicSub] = useState<ComicSubFilter>('all');
   const [showFilters, setShowFilters] = useState(false);
@@ -222,11 +224,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </button>
           <button
             type="button"
+            className={`top-nav-link top-nav-with-tag ${mainTab === 'folders' ? 'active' : ''}`}
+            onClick={() => setMainTab('folders')}
+          >
+            <span>Folders</span>
+            <span className="nav-new-squiggle" aria-hidden="true">
+              new
+              <svg viewBox="0 0 36 6" fill="none">
+                <path
+                  d="M1 4.2C6.5 1.2 12 5.4 18 2.8C24 0.4 29.5 4.8 35 2.4"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </span>
+          </button>
+          <button
+            type="button"
             className="top-search-trigger"
             onClick={() => onSearchOpenChange(true)}
             aria-label="Search books"
           >
-            <Search size={14} aria-hidden="true" />
+            <Search size={14} strokeWidth={1.5} aria-hidden="true" />
             <span className="top-search-text">Search</span>
             <kbd className="top-search-kbd" aria-hidden="true">
               {isMac ? 'Cmd+K' : 'Ctrl+K'}
@@ -244,7 +264,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             className="btn-lilac"
             onClick={() => onOpenImport('local')}
           >
-            <Plus size={15} aria-hidden="true" /> Add books
+            <Plus size={15} strokeWidth={1.8} aria-hidden="true" /> Add books
           </button>
         </nav>
       </header>
@@ -261,6 +281,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onOpenItem={onOpenItem}
             onAddBooks={() => onOpenImport('local')}
           />
+        ) : mainTab === 'folders' ? (
+          <FoldersView
+            items={items}
+            shelves={orderedShelves}
+            progressMap={progressMap}
+            mode={settings.library2DMode}
+            density={settings.density}
+            onToggleMode={() =>
+              onUpdateSettings({
+                ...settings,
+                library2DMode: settings.library2DMode === 'grid' ? 'list' : 'grid',
+              })
+            }
+            onOpen={onOpenItem}
+            onDetails={onDetailsItem}
+            onReorder={onReorder}
+            onMoveToShelf={onMoveToShelf}
+            onRenameShelf={onRenameCollection}
+          />
         ) : items.length === 0 ? (
           <section className="empty-editorial" aria-label="Empty library">
             <div className="empty-editorial-inner">
@@ -270,10 +309,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </p>
               <div className="empty-actions">
                 <button type="button" className="btn-lilac" onClick={() => onOpenImport('local')}>
-                  <Upload size={15} aria-hidden="true" /> Add books
+                  <Upload size={15} strokeWidth={1.5} aria-hidden="true" /> Add books
                 </button>
                 <button type="button" className="btn" onClick={() => onOpenImport('cloud')}>
-                  <Cloud size={15} aria-hidden="true" /> Google Drive
+                  <Cloud size={15} strokeWidth={1.5} aria-hidden="true" /> Google Drive
                 </button>
                 <button
                   type="button"
@@ -281,7 +320,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   disabled={demoLoading}
                   onClick={onLoadDemo}
                 >
-                  <BookOpen size={15} aria-hidden="true" />
+                  <BookOpen size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>{demoLoading ? 'Creating sample books' : 'Try sample books'}</span>
                 </button>
               </div>
@@ -289,8 +328,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 CBZ, CBR, CB7, CBT, image folders, PDF, EPUB, and TXT. Drop files anywhere on this window.
               </div>
             </div>
-            <div className="empty-editorial-figure">
-              <EmptyLineFigure variant="shelf" />
+            <div className="empty-poppy-showcase" aria-label="Original sample comic and manga cover art">
+              <div className="poppy-cover-fan">
+                {POPPY_SHOWCASE_COVERS.map((cov, idx) => (
+                  <div
+                    key={cov.id}
+                    className={`poppy-fan-card fan-${idx}`}
+                    data-liquid-surface=""
+                  >
+                    <img src={cov.dataUrl} alt={`${cov.title} (${cov.badge})`} />
+                    <span className="poppy-fan-tag">{cov.badge}</span>
+                  </div>
+                ))}
+              </div>
+              <span className="poppy-showcase-caption">Original sample comic &amp; manga artwork</span>
             </div>
           </section>
         ) : (

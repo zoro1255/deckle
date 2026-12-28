@@ -66,6 +66,77 @@ export function getUniqueFolders(items: LibraryItem[]): string[] {
   return Array.from(set).sort(naturalCompare);
 }
 
+export interface FolderGroup {
+  key: string;
+  folderPath: string;
+  leafName: string;
+  parentPath: string;
+  items: LibraryItem[];
+  isSpecial: boolean;
+}
+
+const SPECIAL_FOLDER_LABELS = new Set([
+  'Sample book',
+  'Folder not shared by the browser',
+  'Folder not recorded',
+  'Drive folder not recorded',
+]);
+
+function splitFolderDisplay(fullPath: string): { leafName: string; parentPath: string } {
+  const normalized = fullPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const parts = normalized.split('/').map((s) => s.trim()).filter(Boolean);
+  if (parts.length <= 1) return { leafName: parts[0] || fullPath, parentPath: '' };
+  return {
+    leafName: parts[parts.length - 1],
+    parentPath: parts.slice(0, -1).join(' / '),
+  };
+}
+
+/**
+ * Groups library items strictly by their recorded folder path (or honest fallback bucket).
+ * Recorded folders appear first sorted naturally; fallback buckets sit below them.
+ */
+export function groupItemsByFolder(items: LibraryItem[]): FolderGroup[] {
+  const map = new Map<string, FolderGroup>();
+  for (const it of items) {
+    const label = formatSourceFolder(it);
+    const isSpecial = SPECIAL_FOLDER_LABELS.has(label);
+    const key = isSpecial ? `special:${label}` : `folder:${normalizeText(label)}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.items.push(it);
+    } else {
+      const split = isSpecial ? { leafName: label, parentPath: '' } : splitFolderDisplay(label);
+      map.set(key, {
+        key,
+        folderPath: label,
+        leafName: split.leafName,
+        parentPath: split.parentPath,
+        items: [it],
+        isSpecial,
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.isSpecial !== b.isSpecial) return a.isSpecial ? 1 : -1;
+    return naturalCompare(a.folderPath, b.folderPath);
+  });
+}
+
+/**
+ * Filters FolderGroups strictly by folder name and path (Unicode NFC, multi-word AND).
+ * Example: querying "secret wars" matches "Comics/Secret Wars" and never matches unrelated folders.
+ */
+export function filterFoldersByQuery(groups: FolderGroup[], rawQuery: string): FolderGroup[] {
+  const q = normalizeText(rawQuery.trim());
+  if (!q) return groups;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return groups.filter((g) => {
+    const hay = normalizeText(`${g.folderPath} ${g.leafName} ${g.parentPath}`);
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
 function normalizeText(value: string | undefined | null): string {
   return (value ?? '').normalize('NFC').toLocaleLowerCase();
 }

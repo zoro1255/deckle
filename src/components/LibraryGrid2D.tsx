@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   Cloud,
   CloudDownload,
   CloudOff,
@@ -401,6 +402,9 @@ export const LibraryGrid2D: React.FC<LibraryGrid2DProps> = ({
             {item.sourceKind === 'cloud' && (
               <div className="cover-badges">{formatCloudBadge(item)}</div>
             )}
+            <span className="cover-open-arrow" aria-hidden="true">
+              <ArrowUpRight size={14} strokeWidth={1.5} />
+            </span>
             {pct > 0 && (
               <div className="cover-progress" aria-label={`${pct}% read`}>
                 <span style={{ width: `${pct}%` }} />

@@ -307,7 +307,7 @@ test('2D-only empty screen, no 3D controls or requests, footer intact', async ({
 
   await clearDb(page);
   await expect(page.getByText('Your shelf is empty')).toBeVisible();
-  await expect(page.locator('.empty-figure-svg')).toBeVisible();
+  await expect(page.locator('.poppy-fan-card')).toHaveCount(5);
   await expect(page.getByText('Developed by zoro')).toBeVisible();
   await expect(page.locator('.shelf3d-wrap, .toggle-3d')).toHaveCount(0);
 

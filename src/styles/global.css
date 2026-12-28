@@ -95,15 +95,15 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--s2);
   min-height: 36px;
-  padding: 0 var(--s3);
-  border-radius: var(--radius-sm);
+  padding: 0 var(--s4);
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text);
   font-weight: 500;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   line-height: 1;
   white-space: nowrap;
 }
@@ -159,9 +159,9 @@ button {
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
   color: var(--text);
 }
 
@@ -187,9 +187,9 @@ button {
   align-items: center;
   gap: var(--s1);
   padding: var(--s1) var(--s2);
-  border-radius: var(--radius-sm);
-  font-size: 0.74rem;
-  font-weight: 500;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   background: var(--bg-elev);
   color: var(--text-muted);

@@ -750,7 +750,31 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       );
       return;
     }
-    // Only Long strip uses vertical scrolling; single and double page never turn pages on wheel.
+    // When zoomed in Single or Double page mode, scroll/pan smoothly through panels with wheel/trackpad
+    // without forcing the user to click-and-hold and without turning to another page.
+    if (!isWebtoon && zoomRef.current > 1.01) {
+      const vp = viewportRef.current;
+      const box = getGroupBox();
+      if (!vp || !box) return;
+      const scale =
+        e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? Math.max(vp.clientHeight, 320) : 1;
+      const dx = (e.shiftKey && Math.abs(e.deltaX) < 0.01 ? e.deltaY : e.deltaX) * scale;
+      const dy = (e.shiftKey && Math.abs(e.deltaX) < 0.01 ? 0 : e.deltaY) * scale;
+      const next = clampPanToBox(
+        panRef.current.x - dx,
+        panRef.current.y - dy,
+        zoomRef.current,
+        box,
+      );
+      const moved = Math.abs(next.x - panRef.current.x) > 0.25 || Math.abs(next.y - panRef.current.y) > 0.25;
+      e.preventDefault();
+      if (moved) {
+        panRef.current = next;
+        setPan(next);
+      }
+      return;
+    }
+    // Only Long strip scrolls between pages; unzoomed single/double page never flips pages on wheel.
     return;
   };
 

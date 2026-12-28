@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Folder,
   FolderOpen,
+  FolderSearch,
   Grid2x2,
   List,
   Search,
@@ -20,6 +21,8 @@ import {
   groupItemsByFolder,
   type FolderGroup,
 } from '../core/librarySearch';
+import { matchOlderBooksInFolder } from '../core/freeUpSpace';
+import { detectPlatformCapabilities } from '../core/platform';
 import { sortLibraryItems } from '../core/shelfUtils';
 import { CoverImage } from './CoverImage';
 import { LibraryGrid2D } from './LibraryGrid2D';
@@ -37,6 +40,8 @@ interface FoldersViewProps {
   onReorder: (dragId: string, targetId: string) => void;
   onMoveToShelf: (item: LibraryItem, shelfId: string) => void;
   onRenameShelf: (shelfId: string, name: string) => void;
+  onItemsUpdated?: (updated: LibraryItem[]) => void;
+  onNotify?: (kind: 'info' | 'ok' | 'warn' | 'error', msg: string) => void;
 }
 
 const FOLDER_TONES = ['cobalt', 'vermilion', 'marigold', 'matcha', 'lilac'] as const;
@@ -53,9 +58,13 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   onReorder,
   onMoveToShelf,
   onRenameShelf,
+  onItemsUpdated,
+  onNotify,
 }) => {
+  const caps = detectPlatformCapabilities();
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [matchingStatus, setMatchingStatus] = useState<string | null>(null);
 
   const allGroups = useMemo(() => groupItemsByFolder(items), [items]);
   const matchingGroups = useMemo(
@@ -77,6 +86,47 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     () => allGroups.filter((g) => !g.isSpecial).length,
     [allGroups],
   );
+
+  const unrecordedLocalCount = useMemo(
+    () =>
+      items.filter(
+        (it) => !it.isDemo && it.sourceKind !== 'cloud' && !it.sourceFolder?.trim(),
+      ).length,
+    [items],
+  );
+
+  const handleMatchFolder = async () => {
+    if (!caps.hasDirectoryPicker) {
+      onNotify?.('warn', 'This browser cannot pick folders to match older books.');
+      return;
+    }
+    try {
+      const picker = (window as Window & {
+        showDirectoryPicker?: (opts?: { mode?: 'read' }) => Promise<FileSystemDirectoryHandle>;
+      }).showDirectoryPicker!;
+      const dirHandle = await picker({ mode: 'read' });
+      setMatchingStatus('Scanning folder for matching books…');
+      const report = await matchOlderBooksInFolder(items, dirHandle, (label) =>
+        setMatchingStatus(label),
+      );
+      setMatchingStatus(null);
+      if (report.updatedItems.length > 0) {
+        onItemsUpdated?.(report.updatedItems);
+        setSelectedKey(null);
+        onNotify?.(
+          'ok',
+          `Recorded folders for ${report.matchedCount} book(s). No files were copied or changed.`,
+        );
+      } else {
+        onNotify?.('info', 'No matching books were found in that folder.');
+      }
+    } catch (err) {
+      setMatchingStatus(null);
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        onNotify?.('error', 'Could not check that folder.');
+      }
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,6 +207,28 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           Open folder
         </button>
       </form>
+
+      {unrecordedLocalCount > 0 && (
+        <div className="notice-box" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--s3)', borderRadius: 'var(--radius-md)' }}>
+          <span>
+            {matchingStatus ||
+              `${unrecordedLocalCount} older ${unrecordedLocalCount === 1 ? 'book does' : 'books do'} not have a saved folder yet. Pick your comics folder to match them by size and content.`}
+          </span>
+          {caps.hasDirectoryPicker ? (
+            <button
+              type="button"
+              className="pill-btn"
+              disabled={Boolean(matchingStatus)}
+              onClick={() => void handleMatchFolder()}
+            >
+              <FolderSearch size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>{matchingStatus ? 'Matching' : 'Match folder'}</span>
+            </button>
+          ) : (
+            <span className="subtle">This browser cannot pick folders to keep matched.</span>
+          )}
+        </div>
+      )}
 
       {activeGroup ? (
         <div className="folders-selected-wrap">

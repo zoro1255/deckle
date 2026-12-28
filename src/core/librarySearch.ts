@@ -6,13 +6,81 @@ export type VolumeReadState = 'unread' | 'reading' | 'read';
 /**
  * Formats the folder or origin path recorded for a book without ever guessing.
  */
-export function formatSourceFolder(item: Pick<LibraryItem, 'sourceFolder' | 'sourceRelativePath' | 'sourceFolderStatus' | 'sourceKind' | 'isDemo' | 'cloudRef'>): string {
-  const folder = item.sourceFolder?.trim() || item.cloudRef?.folderName?.trim() || item.cloudRef?.remotePath?.trim();
+export function formatSourceFolder(
+  item: Pick<
+    LibraryItem,
+    | 'sourceFolder'
+    | 'sourceRelativePath'
+    | 'relativePath'
+    | 'sourceFolderStatus'
+    | 'sourceKind'
+    | 'isDemo'
+    | 'cloudRef'
+  >,
+): string {
+  const folder =
+    item.sourceFolder?.trim() ||
+    item.cloudRef?.folderName?.trim() ||
+    item.cloudRef?.remotePath?.trim() ||
+    extractFolderFromRelativePath(item.sourceRelativePath) ||
+    extractFolderFromRelativePath(item.relativePath);
   if (folder) return folder;
   if (item.sourceFolderStatus === 'sample' || item.isDemo) return 'Sample book';
   if (item.sourceFolderStatus === 'not-shared-by-browser') return 'Folder not shared by the browser';
   if (item.sourceKind === 'cloud') return 'Drive folder not recorded';
   return 'Folder not recorded';
+}
+
+/**
+ * Recovers sourceFolder/sourceRelativePath automatically on update for existing books
+ * using ONLY real saved data (dirHandles names, relativePath, sourceRelativePath, cloudRef).
+ * Never guesses folders from shelf names or titles.
+ */
+export function backfillSourceFoldersFromDirHandles(
+  items: LibraryItem[],
+  dirHandleNames: Map<string, string>,
+): { items: LibraryItem[]; changedItems: LibraryItem[] } {
+  const changedItems: LibraryItem[] = [];
+  const nextItems = items.map((it) => {
+    if (it.sourceFolder?.trim()) return it;
+
+    if (it.isDemo) {
+      if (it.sourceFolderStatus === 'sample') return it;
+      const updated: LibraryItem = { ...it, sourceFolderStatus: 'sample' };
+      changedItems.push(updated);
+      return updated;
+    }
+
+    if (it.sourceKind === 'cloud') {
+      const cloudFolder = it.cloudRef?.folderName?.trim() || it.cloudRef?.remotePath?.trim();
+      if (!cloudFolder) return it;
+      const updated: LibraryItem = {
+        ...it,
+        sourceFolder: cloudFolder,
+        sourceFolderStatus: 'cloud',
+      };
+      changedItems.push(updated);
+      return updated;
+    }
+
+    const rootName = it.dirHandleKey ? dirHandleNames.get(it.dirHandleKey) : undefined;
+    const rawRel = it.sourceRelativePath || it.relativePath;
+    if (!rootName && !rawRel) return it;
+
+    const loc = buildFolderLocation(rootName, rawRel);
+    if (!loc.sourceFolder) return it;
+
+    const updated: LibraryItem = {
+      ...it,
+      sourceFolder: loc.sourceFolder,
+      sourceRelativePath: loc.sourceRelativePath ?? rawRel,
+      sourceFolderStatus: 'recorded',
+    };
+    changedItems.push(updated);
+    return updated;
+  });
+
+  return { items: nextItems, changedItems };
 }
 
 /**

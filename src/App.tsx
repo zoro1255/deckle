@@ -25,6 +25,7 @@ import {
   deleteItemRecord,
   getAllBookmarks,
   getAllCollections,
+  getAllDirHandles,
   getAllItems,
   getAllProgress,
   getAllSeriesOverrides,
@@ -50,7 +51,7 @@ import {
 import { installDemoLibrary } from './core/demoLibrary';
 import { importFilesBatch, importLooseImageSet, importSingleFile } from './core/importer';
 import { scanDirectoryHandle } from './core/freeUpSpace';
-import { buildFolderLocation } from './core/librarySearch';
+import { buildFolderLocation, backfillSourceFoldersFromDirHandles } from './core/librarySearch';
 import { detectFormatBySignature } from './core/formatDetection';
 import { detectPlatformCapabilities, isImageLikeBatch } from './core/platform';
 import {
@@ -120,7 +121,7 @@ export function App() {
   }, []);
 
   const reloadAll = useCallback(async () => {
-    const [it, pr, bm, co, so, wf, se, st] = await Promise.all([
+    const [it, pr, bm, co, so, wf, se, st, dirs] = await Promise.all([
       getAllItems(),
       getAllProgress(),
       getAllBookmarks(),
@@ -129,11 +130,11 @@ export function App() {
       getAllWatchedFolders(),
       loadSettings(),
       loadStats(),
+      getAllDirHandles().catch(() => []),
     ]);
 
     const shelfBoot = ensureStarterShelvesAndAssign(co, it, se.shelvesInitialized);
     for (const s of shelfBoot.changedShelves) void putCollection(s);
-    for (const changedIt of shelfBoot.changedItems) void putItem(changedIt);
 
     let nextSettings = se;
     if (shelfBoot.didInitialize && !se.shelvesInitialized) {
@@ -142,9 +143,17 @@ export function App() {
     }
 
     const updatedItemMap = new Map(shelfBoot.changedItems.map((x) => [x.id, x]));
-    const finalItems = it.map((orig) => updatedItemMap.get(orig.id) ?? orig);
+    const shelfAssignedItems = it.map((orig) => updatedItemMap.get(orig.id) ?? orig);
 
-    setItems(finalItems);
+    // Recover source folders automatically on update from real saved dirHandles / relativePath / cloudRef
+    const dirNameMap = new Map(dirs.map((d) => [d.key, d.name]));
+    const folderBackfill = backfillSourceFoldersFromDirHandles(shelfAssignedItems, dirNameMap);
+    const persistById = new Map<string, LibraryItem>();
+    for (const changedIt of shelfBoot.changedItems) persistById.set(changedIt.id, changedIt);
+    for (const backfilled of folderBackfill.changedItems) persistById.set(backfilled.id, backfilled);
+    for (const rec of persistById.values()) void putItem(rec);
+
+    setItems(folderBackfill.items);
     setProgressList(pr);
     setBookmarks(bm);
     setCollections(shelfBoot.shelves);
@@ -864,6 +873,11 @@ export function App() {
         onReorderCollection={handleReorderCollection}
         onDeleteCollection={handleDeleteCollection}
         onCheckWatchedFolders={() => void handleCheckWatchedFolders()}
+        onItemsUpdated={(updatedList) => {
+          const byId = new Map(updatedList.map((u) => [u.id, u]));
+          setItems((prev) => prev.map((it) => byId.get(it.id) ?? it));
+        }}
+        onNotify={notify}
       />
 
       {importOpen && (

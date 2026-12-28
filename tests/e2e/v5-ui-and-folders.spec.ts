@@ -94,6 +94,26 @@ test('Scroll wheel does NOT turn pages in Single or Double page modes (Long stri
   await page.waitForTimeout(250);
   expect(await getPageText()).toMatch(/Page 1 of 10/i);
 
+  // NOW zoom in to 2x and verify wheel/trackpad scrolls/pans the zoomed page WITHOUT click-and-hold
+  // and WITHOUT turning to Page 2!
+  await page.keyboard.press('+');
+  await page.waitForTimeout(150);
+  await page.keyboard.press('+');
+  await page.waitForTimeout(200);
+  const getTransform = () =>
+    page.evaluate(() => (document.querySelector('.comic-page-group') as HTMLElement | null)?.style.transform || '');
+  const beforeWheelZoom = await getTransform();
+  expect(beforeWheelZoom).toContain('scale(');
+  await page.mouse.move(640, 400);
+  await page.mouse.wheel(0, 260);
+  await page.waitForTimeout(200);
+  const afterWheelZoom = await getTransform();
+  expect(afterWheelZoom).not.toBe(beforeWheelZoom);
+  expect(await getPageText()).toMatch(/Page 1 of 10/i);
+  // Reset zoom back to 100%
+  await page.keyboard.press('0');
+  await page.waitForTimeout(150);
+
   // Switch to Double page mode — wheel scroll MUST STILL NOT turn page!
   await page.keyboard.press('h');
   await page.waitForTimeout(150);
@@ -259,4 +279,102 @@ test('Dedicated Folders section searches strictly by folder name (secret wars)',
   await page.screenshot({ path: path.join(SHOT_DIR, 'v5-phone-folders.png') });
 
   expect(errors).toEqual([]);
+});
+
+test('Auto-recovers folder names from dirHandles & relativePath after update', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await clearDb(page);
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('panelshelf-db', 3);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(['items', 'dirHandles'], 'readwrite');
+    tx.objectStore('dirHandles').put({
+      key: 'dir-legacy-1',
+      name: 'MyComics',
+      handle: { kind: 'directory', name: 'MyComics' },
+      updatedAt: Date.now(),
+    });
+    tx.objectStore('items').clear();
+    const now = Date.now();
+    tx.objectStore('items').put({
+      id: 'legacy-linked-1',
+      progressKey: 'local:legacy-linked-1',
+      title: 'Legacy Secret Wars #1',
+      series: 'Secret Wars',
+      seriesKey: 'secret-wars',
+      fileName: 'sw1.cbz',
+      fileSize: 1024,
+      format: 'cbz',
+      detectionConfidence: 'high',
+      detectionReason: 'Legacy linked item',
+      isHeuristic: false,
+      section: 'comics',
+      sectionManualOverride: false,
+      isManga: false,
+      isWebtoon: false,
+      defaultDirection: 'ltr',
+      pageCount: 22,
+      coverPageIndex: 0,
+      spineColor: '#2855c7',
+      accentColor: '#eab839',
+      hasCover: false,
+      sourceKind: 'linked-handle',
+      blobStorage: 'dir-handle',
+      dirHandleKey: 'dir-legacy-1',
+      relativePath: 'Secret Wars/sw1.cbz',
+      // No sourceFolder — simulates book imported before v0.4.0!
+      offlineState: 'available-offline',
+      collectionIds: ['shelf-comics'],
+      tags: [],
+      addedAt: now,
+      lastAccessAt: now,
+    });
+    tx.objectStore('items').put({
+      id: 'legacy-copied-1',
+      progressKey: 'local:legacy-copied-1',
+      title: 'Old Copied Book',
+      series: 'Old Series',
+      seriesKey: 'old-series',
+      fileName: 'old.pdf',
+      fileSize: 2048,
+      format: 'pdf',
+      detectionConfidence: 'high',
+      detectionReason: 'Legacy copied item',
+      isHeuristic: false,
+      section: 'documents',
+      sectionManualOverride: false,
+      isManga: false,
+      isWebtoon: false,
+      defaultDirection: 'ltr',
+      pageCount: 10,
+      coverPageIndex: 0,
+      spineColor: '#2c7f5b',
+      accentColor: '#f6f4ef',
+      hasCover: false,
+      sourceKind: 'local',
+      offlineState: 'available-offline',
+      collectionIds: ['shelf-documents'],
+      tags: [],
+      addedAt: now + 1,
+      lastAccessAt: now + 1,
+    });
+    await new Promise<void>((res, rej) => {
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  });
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('header.app-header', { timeout: 15000 });
+  await page.getByRole('button', { name: /Folders/i }).click();
+
+  // Linked book recovered "MyComics / Secret Wars" automatically!
+  await expect(page.locator('.folder-card', { hasText: 'Secret Wars' })).toBeVisible();
+  await expect(page.locator('.folder-card', { hasText: 'MyComics' })).toBeVisible();
+  // Truly unrecorded copied book shows the Match folder helper banner
+  await expect(page.getByText(/1 older book does not have a saved folder yet/i)).toBeVisible();
+  await page.screenshot({ path: path.join(SHOT_DIR, 'v5-folders-recovery.png') });
 });

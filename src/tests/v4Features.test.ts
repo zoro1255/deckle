@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LibraryItem, ReadingProgress } from '../types/library';
 import {
+  backfillSourceFoldersFromDirHandles,
   buildFolderLocation,
   extractFolderFromRelativePath,
   filterFoldersByQuery,
@@ -169,5 +170,62 @@ describe('Source folder tracking & honest fallbacks', () => {
     expect(hits).toHaveLength(1);
     expect(hits[0].folderPath).toBe('Comics/Secret Wars');
     expect(hits[0].items.map((i) => i.id).sort()).toEqual(['sw1', 'sw2']);
+  });
+
+  it('auto-recovers folders for older linked/relativePath/cloud books without guessing', () => {
+    const linkedSub = makeItem({
+      id: 'l1',
+      dirHandleKey: 'dir-1',
+      relativePath: 'Secret Wars/issue-01.cbz',
+      sourceKind: 'linked-handle',
+      sourceFolder: undefined,
+    });
+    const linkedRoot = makeItem({
+      id: 'l2',
+      dirHandleKey: 'dir-2',
+      relativePath: 'issue-02.cbz',
+      sourceKind: 'linked-handle',
+      sourceFolder: undefined,
+    });
+    const relOnly = makeItem({
+      id: 'l3',
+      relativePath: 'Manga/One Piece/vol-01.cbz',
+      sourceKind: 'linked-handle',
+      sourceFolder: undefined,
+    });
+    const trulyOld = makeItem({
+      id: 'old',
+      sourceKind: 'local',
+      sourceFolder: undefined,
+      relativePath: undefined,
+    });
+    const cloudBook = makeItem({
+      id: 'c1',
+      sourceKind: 'cloud',
+      sourceFolder: undefined,
+      cloudRef: { providerId: 'google-drive', accountId: 'a', fileId: 'f', remotePath: 'My Drive/Comics' },
+    });
+
+    // formatSourceFolder immediately derives from relativePath even before backfill saves
+    expect(formatSourceFolder(relOnly)).toBe('Manga/One Piece');
+
+    const dirNames = new Map([
+      ['dir-1', 'Comics'],
+      ['dir-2', 'Secret Wars'],
+    ]);
+    const res = backfillSourceFoldersFromDirHandles(
+      [linkedSub, linkedRoot, relOnly, trulyOld, cloudBook],
+      dirNames,
+    );
+    expect(res.items[0].sourceFolder).toBe('Comics/Secret Wars');
+    expect(res.items[0].sourceFolderStatus).toBe('recorded');
+    expect(res.items[1].sourceFolder).toBe('Secret Wars');
+    expect(res.items[1].sourceFolderStatus).toBe('recorded');
+    expect(res.items[2].sourceFolder).toBe('Manga/One Piece');
+    expect(res.items[3].sourceFolder).toBeUndefined();
+    expect(formatSourceFolder(res.items[3])).toBe('Folder not recorded');
+    expect(res.items[4].sourceFolder).toBe('My Drive/Comics');
+    expect(res.items[4].sourceFolderStatus).toBe('cloud');
+    expect(res.changedItems).toHaveLength(4);
   });
 });

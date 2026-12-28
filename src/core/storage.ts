@@ -254,6 +254,13 @@ export async function getDirHandle(
   return db.get('dirHandles', key);
 }
 
+export async function getAllDirHandles(): Promise<
+  Array<{ key: string; name: string; handle: FileSystemDirectoryHandle }>
+> {
+  const db = await getDB();
+  return db.getAll('dirHandles');
+}
+
 export async function getAllItems(): Promise<LibraryItem[]> {
   const db = await getDB();
   return db.getAll('items');

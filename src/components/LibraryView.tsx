@@ -57,6 +57,8 @@ interface LibraryViewProps {
   onReorderCollection: (shelfId: string, dir: -1 | 1) => void;
   onDeleteCollection: (shelfId: string, moveTargetId?: string) => void;
   onCheckWatchedFolders: () => void;
+  onItemsUpdated?: (updated: LibraryItem[]) => void;
+  onNotify?: (kind: 'info' | 'ok' | 'warn' | 'error', msg: string) => void;
 }
 
 type NavTab = 'all' | 'needs_review' | `col:${string}`;
@@ -84,6 +86,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onReorderCollection,
   onDeleteCollection,
   onCheckWatchedFolders,
+  onItemsUpdated,
+  onNotify,
 }) => {
   const [mainTab, setMainTab] = useState<'library' | 'series' | 'folders'>('library');
   const [activeTab, setActiveTab] = useState<NavTab>('all');
@@ -299,6 +303,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onReorder={onReorder}
             onMoveToShelf={onMoveToShelf}
             onRenameShelf={onRenameCollection}
+            onItemsUpdated={onItemsUpdated}
+            onNotify={onNotify}
           />
         ) : items.length === 0 ? (
           <section className="empty-editorial" aria-label="Empty library">

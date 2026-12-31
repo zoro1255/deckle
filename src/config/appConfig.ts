@@ -7,7 +7,7 @@ export const APP_CONFIG = {
   shortName: 'Deckle',
   authorCredit: 'Developed by zoro',
   tagline: 'Local and cloud reader for comics, manga, books, and PDFs',
-  version: '0.5.1',
+  version: '0.5.2',
   dbName: 'panelshelf-db', // Kept stable so existing saved libraries are preserved
   dbVersion: 3,
   opfsDirName: 'panelshelf-blobs',

@@ -5,6 +5,8 @@ import {
   BookmarkCheck,
   CloudOff,
   List,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -35,6 +37,12 @@ import type { FoliateTocItem } from '../core/epubService';
 import type { TxtChapter } from '../core/txtService';
 import { CloudError } from '../types/cloud';
 import { checkUpscalerDeviceSupport } from '../core/pageUpscaler';
+import {
+  canToggleFullscreen,
+  isFullscreenSync,
+  subscribeFullscreenChange,
+  toggleFullscreen,
+} from '../core/fullscreen';
 
 interface ReaderViewProps {
   item: LibraryItem;
@@ -54,6 +62,7 @@ interface ReaderViewProps {
   onRecordReadingDelta: (deltaMs: number, deltaPages: number) => void;
   registerBackHandler?: (fn: (() => boolean) | null) => void;
   onSubOverlayChange?: (open: boolean) => void;
+  onToggleFullscreen?: () => void;
   onClose: () => void;
 }
 
@@ -74,11 +83,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onRecordReadingDelta,
   registerBackHandler,
   onSubOverlayChange,
+  onToggleFullscreen,
   onClose,
 }) => {
   const [item, setItem] = useState(initialItem);
   const [showHeader, setShowHeader] = useState(true);
+  const [isFs, setIsFs] = useState(() => isFullscreenSync());
+  const canFullscreen = useMemo(() => canToggleFullscreen(), []);
   const [drawer, setDrawer] = useState<DrawerTab>(null);
+
+  useEffect(() => subscribeFullscreenChange(setIsFs), []);
   const hideTimerRef = useRef<number | null>(null);
   const barActiveRef = useRef(false);
   const drawerRef = useRef<DrawerTab>(null);
@@ -656,7 +670,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         return;
       }
       const k = e.key.toLowerCase();
-      if (k === 'escape') {
+      if (k === 'f11') {
+        return;
+      } else if (k === 'escape') {
         if (drawer) setDrawer(null);
         else handleClose();
       } else if (k === 'h') {
@@ -786,6 +802,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           >
             <List size={18} />
           </button>
+          {canFullscreen && (
+            <button
+              type="button"
+              className={`icon-btn ${isFs ? 'active' : ''}`}
+              onClick={() => {
+                if (onToggleFullscreen) onToggleFullscreen();
+                else void toggleFullscreen().catch(() => {});
+              }}
+              aria-label={isFs ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={isFs ? 'Exit fullscreen (F11)' : 'Fullscreen (F11)'}
+            >
+              {isFs ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            </button>
+          )}
           <button
             type="button"
             className={`icon-btn ${drawer === 'settings' ? 'active' : ''}`}
@@ -1490,6 +1520,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     <tbody>
                       <tr><td>Previous / next page</td><td>← / → or Space</td></tr>
                       <tr><td>Show or hide top bar</td><td>H</td></tr>
+                      <tr><td>Fullscreen on / off</td><td>F11</td></tr>
                       <tr><td>Zoom in / out / reset</td><td>+ / − / 0</td></tr>
                       <tr><td>Magnify spot (hold)</td><td>Z</td></tr>
                       <tr><td>See original page (hold)</td><td>O</td></tr>

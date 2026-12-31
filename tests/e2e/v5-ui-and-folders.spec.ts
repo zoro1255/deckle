@@ -378,3 +378,71 @@ test('Auto-recovers folder names from dirHandles & relativePath after update', a
   await expect(page.getByText(/1 older book does not have a saved folder yet/i)).toBeVisible();
   await page.screenshot({ path: path.join(SHOT_DIR, 'v5-folders-recovery.png') });
 });
+
+test('F11 and reader button toggle fullscreen without closing the book', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await clearDb(page);
+
+  // Stub Fullscreen API on prototypes so headless Chromium verifies the exact contract cleanly
+  await page.addInitScript(() => {
+    let fsEl: Element | null = null;
+    Object.defineProperty(Document.prototype, 'fullscreenEnabled', {
+      configurable: true,
+      get: () => true,
+    });
+    Object.defineProperty(Document.prototype, 'fullscreenElement', {
+      configurable: true,
+      get: () => fsEl,
+    });
+    Element.prototype.requestFullscreen = async function () {
+      fsEl = this;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+    Document.prototype.exitFullscreen = async function () {
+      fsEl = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('header.app-header', { timeout: 15000 });
+
+  // F11 works on Library screen
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
+
+  // Load sample book and open reader
+  await page.getByRole('button', { name: 'Try sample books' }).click();
+  await page.waitForSelector('.shelf2d-book', { timeout: 20000 });
+  await page.getByRole('button', { name: /Open Copper Harbor/i }).click();
+  const reader = page.locator('.reader-root');
+  await expect(reader).toBeVisible({ timeout: 15000 });
+
+  // Header shows Fullscreen button and shortcuts table lists F11
+  const enterBtn = reader.getByRole('button', { name: 'Enter fullscreen' });
+  await expect(enterBtn).toBeVisible();
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: path.join(SHOT_DIR, 'v5-reader-fullscreen-btn.png') });
+
+  // Toggle via button -> updates label to Exit fullscreen
+  await enterBtn.click();
+  await expect(reader.getByRole('button', { name: 'Exit fullscreen' })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+
+  // Pressing Esc while fullscreen exits fullscreen FIRST and keeps the reader open!
+  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
+  await expect(reader).toBeVisible();
+
+  // F11 inside reader toggles fullscreen on and off again
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
+
+  // Shortcuts list includes F11
+  await reader.getByRole('button', { name: 'Reader settings' }).click();
+  await expect(reader.getByText('Fullscreen on / off')).toBeVisible();
+  await expect(reader.getByRole('cell', { name: 'F11' })).toBeVisible();
+});

@@ -15,7 +15,7 @@ on:
         description: 'Release tag (used on manual dispatch)'
         required: false
         type: string
-        default: 'v0.5.1'
+        default: 'v0.5.2'
 
 permissions:
   contents: write

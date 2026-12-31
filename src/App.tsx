@@ -19,6 +19,12 @@ import {
   type WatchedFolder,
 } from './types/library';
 import {
+  canToggleFullscreen,
+  exitFullscreen,
+  isFullscreenSync,
+  toggleFullscreen,
+} from './core/fullscreen';
+import {
   computeUpdatedStats,
   deleteBookmark,
   deleteCollection,
@@ -563,6 +569,39 @@ export function App() {
     void saveSettings(next);
   }, []);
 
+  const handleToggleFullscreen = useCallback(() => {
+    if (!canToggleFullscreen()) {
+      notify('warn', 'Fullscreen is not available in this browser.');
+      return;
+    }
+    void toggleFullscreen().catch(() => {
+      notify('warn', 'Could not switch to fullscreen on this device.');
+    });
+  }, [notify]);
+
+  // Global F11 fullscreen toggle across all screens + Esc exits fullscreen first (needed in Tauri Windows)
+  useEffect(() => {
+    const onFullscreenKey = (e: KeyboardEvent) => {
+      if (e.key === 'F11' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
+        if (!canToggleFullscreen()) return;
+        e.preventDefault();
+        handleToggleFullscreen();
+        return;
+      }
+      if (e.key === 'Escape' && isFullscreenSync()) {
+        e.preventDefault();
+        e.stopPropagation();
+        void exitFullscreen().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onFullscreenKey, true);
+    return () => window.removeEventListener('keydown', onFullscreenKey, true);
+  }, [handleToggleFullscreen]);
+
   // Global search shortcut: "/" or Ctrl/Cmd+K on every non-reader screen
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1000,6 +1039,7 @@ export function App() {
             readerBackRef.current = fn;
           }}
           onSubOverlayChange={setReaderSubOpen}
+          onToggleFullscreen={handleToggleFullscreen}
           onClose={() => {
             setActiveItem(null);
             setEphemeralFile(null);
